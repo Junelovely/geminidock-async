@@ -309,6 +309,7 @@ if cmd == "conv-status":
     print(json.dumps({
         "ok": True,
         "code": 0,
+        "gemini_running": True,
         "conv_id": cid,
         "conv_found": conv_found,
         "in_progress": in_progress,
@@ -396,6 +397,7 @@ if cmd == "continue-conv":
     print(json.dumps({
         "ok": True,
         "code": 0,
+        "gemini_running": True,
         "conv_id": cid,
         "mount_dir": mount,
         "conv_found": True,
@@ -417,6 +419,7 @@ if cmd == "click-stop" and os.environ.get("FAKE_CLICK_STOP_UNSUPPORTED") != "1":
     print(json.dumps({
         "ok": True,
         "code": 0,
+        "gemini_running": True,
         "conv_id": cid,
         "conv_found": True,
         "in_progress": False,
@@ -433,6 +436,7 @@ if cmd == "stop-conv":
     print(json.dumps({
         "ok": True,
         "code": 0,
+        "gemini_running": True,
         "conv_id": cid,
         "conv_found": True,
         "in_progress": False,
@@ -460,6 +464,7 @@ if cmd == "rename-conv":
     print(json.dumps({
         "ok": True,
         "code": 0,
+        "gemini_running": True,
         "conv_id": cid,
         "conv_found": True,
         "renamed": True,
@@ -3424,6 +3429,50 @@ function run(argv) {
         self.assertEqual(st.get("requested_model_tier"), "strongest", st)
         self.assertFalse(st.get("model_readable"), st)
         self.assertEqual(st.get("model_tier"), "", st)
+
+    def test_precheck_skips_ghost_conv_not_found_when_gemini_running(self):
+        """候选复用会话在 Gemini 运行中但侧边栏已不存在(conv_found=False)时，预检应跳过并排除该幽灵槽位。"""
+        mount = os.path.realpath(str(self.parent_a))
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        (self.state_dir / "conv_pool.json").write_text(json.dumps({
+            "conversations": {
+                "sidebar.conversation.c_ghost": {
+                    "mount_dir": mount, "status": "idle", "busy_pid": 0, "task_id": "",
+                    "turns": 0, "last_used_ts": 100.0, "last_done": True, "last_outcome": "done",
+                },
+                "sidebar.conversation.c_alive": {
+                    "mount_dir": mount, "status": "idle", "busy_pid": 0, "task_id": "",
+                    "turns": 1, "last_used_ts": 101.0, "last_done": True, "last_outcome": "done",
+                },
+            }
+        }, ensure_ascii=False), encoding="utf-8")
+        env = self._base_env(
+            connected=[self.parent_a],
+            extra={
+                "FAKE_CONV_STATUS_BY_ID": json.dumps({
+                    "sidebar.conversation.c_ghost": "not_found",
+                    "sidebar.conversation.c_alive": "idle",
+                }),
+                "FAKE_CONV_ID": "sidebar.conversation.c_alive",
+            },
+        )
+        p = subprocess.run(
+            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True,
+        )
+        self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
+        dispatches = [r for r in self._read_logs() if r["cmd"] == "dispatch"]
+        self.assertEqual(len(dispatches), 1, dispatches)
+        self.assertIn("sidebar.conversation.c_ghost", dispatches[0]["excluded_convs"])
+        self.assertEqual(dispatches[0]["preferred_convs"], ["sidebar.conversation.c_alive"])
+
+    def test_codex_setup_and_example_include_long_tool_timeout(self):
+        """Codex MCP 配置模板与 setup-agent.sh 应包含 tool_timeout_sec = 3600，避免长任务 60s 超时断开。"""
+        repo_root = Path(__file__).resolve().parent
+        example_toml = (repo_root / "examples" / "codex-config.toml").read_text(encoding="utf-8")
+        setup_sh = (repo_root / "scripts" / "setup-agent.sh").read_text(encoding="utf-8")
+        self.assertIn("tool_timeout_sec = 3600", example_toml)
+        self.assertIn("tool_timeout_sec = 3600", setup_sh)
 
 
 if __name__ == "__main__":

@@ -153,6 +153,7 @@ block = (
     f'command = "{py_bin}"\n'
     f'args = ["{srv_path}"]\n'
     f'env = {{ PATH = "{env_path}" }}\n'
+    "tool_timeout_sec = 3600\n"
 )
 
 if cfg_path.is_file():
