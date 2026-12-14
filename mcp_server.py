@@ -293,14 +293,21 @@ def _run_dispatch(
 
     task_meta = _find_task_by_pid(proc.pid)
     if rc is None:
-        # 仍在后台运行：短暂探测一次已落盘的 task_id/conv_id，绝不终止子进程，并启动回收线程避免僵尸进程
+        # 仍在后台运行：短暂探测一次已落盘的 task_id/conv_id，若探测期间已退出则直接转入完成/报错分支
         if not task_meta:
             probe_end = time.monotonic() + 0.5
-            while time.monotonic() < probe_end and proc.poll() is None:
+            while time.monotonic() < probe_end:
+                rc = proc.poll()
+                if rc is not None:
+                    break
                 task_meta = _find_task_by_pid(proc.pid)
                 if task_meta:
                     break
-                time.sleep(0.1)
+                time.sleep(0.05)
+        else:
+            rc = proc.poll()
+
+    if rc is None:
         threading.Thread(target=_reap_detached_proc, args=(proc, out_path), daemon=True).start()
         reason = (
             "任务已转入后台执行，请勿重派；稍后调用 status(task_id=...) 或读取 result_path 验收。"

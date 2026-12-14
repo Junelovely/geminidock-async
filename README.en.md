@@ -47,7 +47,7 @@ geminidock prepare-pool --dir ~/projects --count 2
 bash scripts/doctor.sh
 ```
 
-Restart your host app (`⌘Q` and reopen) to load the `gemini-app` MCP tools (`dispatch`, `followup`, `status`).
+Restart your host app (`⌘Q` and reopen) to load the `gemini-app` MCP tools (`dispatch`, `followup`, `status` — supporting non-blocking `wait_seconds`/`background`, `status(task_id=...)`, concurrent status checks, and zero-popup `model` selection).
 
 ### Optional: Google Colab GPU Compute Extension (`colab-mcp`)
 

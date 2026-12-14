@@ -61,7 +61,7 @@ fi
 
 resolve_python3() {
   for p in "/opt/homebrew/bin/python3" "/usr/local/bin/python3" "$(command -v python3 2>/dev/null || true)" "/usr/bin/python3"; do
-    if [[ -n "$p" && -x "$p" ]]; then
+    if [[ -n "$p" && -x "$p" ]] && "${p}" --version >/dev/null 2>&1; then
       echo "$p"
       return 0
     fi
@@ -81,7 +81,7 @@ resolve_uv() {
 }
 
 PYTHON_BIN="$(resolve_python3)"
-MCP_PATH_ENV="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+MCP_PATH_ENV="$(dirname "${PYTHON_BIN}"):/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 if [[ "$UNINSTALL" -eq 1 ]]; then
   echo "=== 卸载 GeminiDock Colab GPU 扩展 (colab-mcp) ==="

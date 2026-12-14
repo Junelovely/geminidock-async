@@ -150,9 +150,9 @@ bash scripts/doctor.sh
 
 | MCP 工具 | 参数 | 用途 |
 | :--- | :--- | :--- |
-| `dispatch` | `dir`, `brief_text`, `timeout`（分钟，默认 `15`） | 派发新任务并等待完成，返回 `{ result_path, conv_id, result }` |
-| `followup` | `conv_id`, `dir`, `text`, `timeout` | 在同一对话 `conv_id` 内追问续做 |
-| `status` | `all`（布尔值，默认 `false`） | 查看当前在跑与历史任务状态 |
+| `dispatch` | `dir`, `brief_text`, `timeout` / `timeout_min`（分钟，默认 `15`）, `model`, `background`, `wait_seconds`（默认 `145`） | 派发新任务：在 `wait_seconds` 内完成直接返回 `done` + `result`；超时或传 `background=true` 时不杀进程，平滑返回 `running` 与 `task_id` / `conv_id`（避免 3 分钟客户端超时）；等待期间同连接 `status` 不阻塞 |
+| `followup` | `conv_id`, `dir`, `text`, `timeout` / `timeout_min`, `model`, `background`, `wait_seconds` | 在同一对话 `conv_id` 内追问续做（支持零弹窗切模型与异步/防超时返回） |
+| `status` | `all`（布尔值，默认 `false`）, `task_id`（可选，支持任务 ID 或 PID） | 查看任务列表；传 `task_id` 时直接返回结构化状态与最新 `result.md` 正文 |
 
 ### 方式 B：通过 CLI 直接调用（`geminidock` / `gemini-app-run`）
 
@@ -208,7 +208,7 @@ bash setup-colab.sh
 2. **Gemini App 登录了多个账号，需要切号或退出其他账号吗？**
    - 不需要。GeminiDock 会自动解析 `~/Library/Application Support/com.google.GeminiMacOS/account_config` 中当前激活的账号（如 `user1` / `user2` / `user3`），严格只读取当前激活账号的已连接目录；如需显式指定，可设置环境变量 `GEMINI_APP_RUN_USER_ALIAS=user2`。
 3. **派活时用的是 Gemini 的哪个模型？可以切换吗？**
-   - 默认沿用 Gemini.app 界面中当前选中的模型，直接在 Gemini.app 对话框底部的模型选择器里切换即可。当前任务（Task）模式不支持单独调节思考强度（effort）。
+   - 默认沿用 Gemini.app 界面当前模型；现在也支持通过 CLI 参数 `--model <模型名>`、环境变量 `GEMINI_APP_DEFAULT_MODEL` 或 MCP 参数 `model` 零弹窗后台自动切换（底层调用 Gemini.app 菜单栏「下一个模型 / Next Model」，若目标模型在当前账号不可用会自动切回原模型并列出可选模型）。当前任务（Task）模式仍不支持单独调节思考强度（effort）。
 4. **为什么手动用 Gemini App 时总弹命令授权？用 GeminiDock 也会卡住吗？**
    - 后台派活期间，GeminiDock 会自动识别并点击标准工具运行确认卡（`要运行吗` / `Do you want to run`），不会乱点其他系统弹窗；若命令涉及外网访问权限提示，仍会保留给人工确认以保证安全。
 5. **同时派多个任务本机扛得住吗？走代理会不会掉授权？**

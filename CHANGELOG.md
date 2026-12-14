@@ -2,6 +2,21 @@
 
 本项目所有重要变更均记录于此。
 
+## [1.3.0] - 2026-12-14
+
+### 新增与修复
+- **MCP 并发非阻塞派发、防 3 分钟超时与按 ID 回收**（#6、#5）：
+  - `dispatch` / `followup` 新增 `background`、`wait_seconds`（默认 `145s`，超时不杀进程平滑转 `running` 返回 `task_id` / `conv_id` / `pid`）与显式分钟参数别名 `timeout_min`；`status` 新增 `task_id` 参数直接返回结构化状态与最新 `result.md`。
+  - `mcp_server.py` 改为并发工作线程处理 `tools/call`，同一 stdio 连接在长任务等待期间 `status` / `ping` 立即响应；分离 `stdout`/`stderr` 防日志干扰 `result_path`，使用全局递增序列 + UUID 命名防并发覆盖，并自动回收后台子进程杜绝僵尸进程。
+- **零弹窗模型读取修复与后台切模型**（#7）：
+  - 修复 `read-model` 用宽泛关键词误将 `project` 目录芯片识别为模型的问题，改为精准定位 `AXIdentifier == "tab_stop_model_selector"`。
+  - 新增 `--model`、`GEMINI_APP_DEFAULT_MODEL` 与 MCP `model` 参数，通过 Gemini.app 菜单栏「下一个模型 / Next Model」零弹窗后台切换；目标不可用时自动恢复原模型并列出可选模型。
+- **Codex MCP 长任务超时修复与幽灵槽位清理**（#8）：
+  - `scripts/setup-agent.sh` 与 `examples/codex-config.toml` 默认写入 `tool_timeout_sec = 3600`，避免 Codex 默认 60s 切断长任务。
+  - 预检（`filter_preferred_convs_live` / `cmd_run`）跳过侧边栏已删除的幽灵槽位（`gemini_running=true && conv_found=false`，同时保留主窗口暂时不可读的边界保护）。
+- **Apple Silicon 遗留 Intel Python 兼容修复**（#4、#3）：
+  - `scripts/setup-agent.sh` 与 `setup-colab.sh` 的 `resolve_python3()` 增加 `--version` 可运行校验，跳过 `Bad CPU type` 的旧 Intel `python3` 并将选中目录前置进 `PATH`。
+
 ## [1.2.0] - 2026-12-14
 
 ### 新增

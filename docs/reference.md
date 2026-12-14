@@ -68,15 +68,15 @@ bash uninstall.sh [--dry-run] [--all]
 
 1. **`dispatch`**
    - 必填：`dir`（目标项目绝对路径）、`brief_text`（任务书正文）
-   - 可选：`timeout`（分钟，默认 `15`）、`model`（指定模型名称，如 `Neon` / `Hydrogen`）
-   - 返回 JSON 文本：`{ "result_path": "...", "conv_id": "...", "result": "..." }`
+   - 可选：`timeout` / `timeout_min`（后台总超时，分钟，默认 `15`；`timeout_min` 优先）、`model`（指定模型名称，如 `Neon` / `Hydrogen`）、`background`（布尔值，设为 `true` 在 2.5s 快速健康探测后直接返回 `running`）、`wait_seconds`（同步等待上限，默认 `145` 秒、上限 `165` 秒；超时不杀进程，平滑转为 `running` 避免客户端 3 分钟 RPC 超时）
+   - 返回 JSON 文本：完成时 `{ "status": "done", "task_id": "...", "result_path": "...", "conv_id": "...", "result": "..." }`；仍在运行返回 `{ "status": "running", "pid": ..., "task_id": "...", "conv_id": "...", "result_path": "...", "log_path": "..." }`
 2. **`followup`**
    - 必填：`conv_id`（已有对话 ID）、`dir`（项目绝对路径）、`text`（追问内容）
-   - 可选：`timeout`（分钟，默认 `15`）、`model`（指定模型名称，如 `Neon` / `Hydrogen`）
-   - 返回 JSON 文本：`{ "result_path": "...", "conv_id": "...", "result": "..." }`
+   - 可选：`timeout` / `timeout_min`、`model`、`background`、`wait_seconds`（含义同 `dispatch`）
+   - 返回结构同 `dispatch`
 3. **`status`**
-   - 可选：`all`（布尔值，默认 `false`）
-   - 返回在跑与历史任务状态汇总文本
+   - 可选：`all`（布尔值，默认 `false`）、`task_id`（指定任务 ID 或 PID，返回该任务结构化状态与最新 `result.md` 正文）
+   - 说明：`mcp_server.py` 对 `tools/call` 采用并发工作线程分发，长时 `dispatch` / `followup` 等待期间同一 stdio 连接上的 `status` 与 `ping` 立即响应不阻塞。
 
 ---
 

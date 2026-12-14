@@ -1626,7 +1626,11 @@ def filter_preferred_convs_live(
             eprint(f"[gemini-app-run] 跳过候选复用会话 {cid}：实时 conv-status 查询超时。")
             continue
         if chk_code == 0 and chk_data.get("ok"):
-            if chk_data.get("gemini_running") and not chk_data.get("conv_found"):
+            if (
+                chk_data.get("gemini_running")
+                and not chk_data.get("conv_found")
+                and "未能读取" not in str(chk_data.get("message") or "")
+            ):
                 excluded_set.add(cid)
                 eprint(f"[gemini-app-run] 跳过候选复用会话 {cid}：侧边栏未找到该会话。")
                 continue
@@ -2594,7 +2598,13 @@ def cmd_run(args) -> int:
                         if chk_data.get("timeout"):
                             prechecked_bad.add(cid)
                             eprint(f"[gemini-app-run] 跳过候选复用会话 {cid}：实时 conv-status 查询超时。")
-                        elif chk_code == 0 and chk_data.get("ok") and chk_data.get("gemini_running") and not chk_data.get("conv_found"):
+                        elif (
+                            chk_code == 0
+                            and chk_data.get("ok")
+                            and chk_data.get("gemini_running")
+                            and not chk_data.get("conv_found")
+                            and "未能读取" not in str(chk_data.get("message") or "")
+                        ):
                             prechecked_bad.add(cid)
                             eprint(f"[gemini-app-run] 跳过候选复用会话 {cid}：侧边栏未找到该会话。")
                         elif chk_code == 0 and chk_data.get("ok") and chk_data.get("conv_found"):
