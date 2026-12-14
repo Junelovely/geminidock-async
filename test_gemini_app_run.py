@@ -109,6 +109,7 @@ if cmd == "dispatch":
         "dir": target,
         "mount_dir": mount,
         "prompt": prompt,
+        "model": arg_val("--model"),
         "allow_open_panel": allow_open,
         "allow_folder_menu": allow_folder_menu,
         "preferred_convs": preferred_convs,
@@ -205,7 +206,8 @@ if cmd == "dispatch":
         sys.exit(0)
 
     conv_id = preferred_convs[0] if (simulate_new_menu and preferred_convs) else os.environ.get("FAKE_CONV_ID", "sidebar.conversation.c_fake001")
-    print(json.dumps({
+    req_model = arg_val("--model")
+    dispatch_out = {
         "ok": True,
         "code": 0,
         "folder_mode": mode,
@@ -216,7 +218,12 @@ if cmd == "dispatch":
         "backup_skipped": backup_skipped,
         "conv_id": conv_id,
         "dispatch_mode": "reuse",
-    }, ensure_ascii=False))
+    }
+    if req_model:
+        dispatch_out["model_tier"] = req_model
+        dispatch_out["model_readable"] = True
+        dispatch_out["model_changed"] = True
+    print(json.dumps(dispatch_out, ensure_ascii=False))
     sys.exit(0)
 
 if cmd == "prepare-pool-slot":
@@ -344,6 +351,7 @@ if cmd == "continue-conv":
             "conv_id": cid,
             "mount_dir": mount,
             "prompt": prompt,
+            "model": arg_val("--model"),
             "call": cnt,
             "press_err": press_err,
             "already_selected": already_selected,
@@ -3473,6 +3481,60 @@ function run(argv) {
         setup_sh = (repo_root / "scripts" / "setup-agent.sh").read_text(encoding="utf-8")
         self.assertIn("tool_timeout_sec = 3600", example_toml)
         self.assertIn("tool_timeout_sec = 3600", setup_sh)
+
+    def test_explicit_model_flag_passed_to_dispatch_and_recorded_in_state(self):
+        """显式传 --model 时应透传给 helper dispatch 并记录实际生效的 model_tier。"""
+        env = self._base_env(connected=[self.parent_a])
+        p = subprocess.run(
+            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--model", "Neon", "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True,
+        )
+        self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
+        dispatches = [r for r in self._read_logs() if r["cmd"] == "dispatch"]
+        self.assertEqual(len(dispatches), 1, dispatches)
+        self.assertEqual(dispatches[0].get("model"), "Neon")
+        st = json.loads(next((self.state_dir / "tasks").glob("*.json")).read_text(encoding="utf-8"))
+        self.assertEqual(st.get("requested_model_tier"), "Neon", st)
+        self.assertEqual(st.get("model_tier"), "Neon", st)
+        self.assertTrue(st.get("model_readable"), st)
+
+    def test_default_model_env_var_and_cli_override_precedence(self):
+        """GEMINI_APP_DEFAULT_MODEL 在未传 --model 时生效，显式 --model 优先级高于环境变量。"""
+        env = self._base_env(connected=[self.parent_a])
+        env["GEMINI_APP_DEFAULT_MODEL"] = "Neon"
+        p1 = subprocess.run(
+            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True,
+        )
+        self.assertEqual(p1.returncode, 0, (p1.stdout, p1.stderr))
+        p2 = subprocess.run(
+            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--model", "Hydrogen", "--timeout", "1", "--poll", "0.2"],
+            env=env, capture_output=True, text=True,
+        )
+        self.assertEqual(p2.returncode, 0, (p2.stdout, p2.stderr))
+        dispatches = [r for r in self._read_logs() if r["cmd"] == "dispatch"]
+        self.assertEqual([d.get("model") for d in dispatches], ["Neon", "Hydrogen"])
+
+    def test_mcp_server_exposes_and_forwards_optional_model_param(self):
+        """mcp_server.py 保持三工具列表不变，并在 dispatch/followup 上暴露可选 model 参数。"""
+        mcp_script = Path(__file__).resolve().parent / "mcp_server.py"
+        reqs = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "test", "version": "1.0"}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        ]
+        proc = subprocess.run(
+            [sys.executable, str(mcp_script)],
+            input="\n".join(json.dumps(r) for r in reqs) + "\n",
+            text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        resps = [json.loads(ln) for ln in proc.stdout.strip().splitlines()]
+        tools = resps[1]["result"]["tools"]
+        self.assertEqual([t["name"] for t in tools], ["dispatch", "followup", "status"])
+        for t in tools:
+            if t["name"] in ("dispatch", "followup"):
+                self.assertIn("model", t["inputSchema"]["properties"])
+                self.assertNotIn("model", t["inputSchema"]["required"])
 
 
 if __name__ == "__main__":
