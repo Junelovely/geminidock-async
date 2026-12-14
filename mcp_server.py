@@ -50,6 +50,7 @@ TOOLS = [
                 "dir": {"type": "string", "description": "目标项目文件夹绝对路径"},
                 "brief_text": {"type": "string", "description": "任务书正文内容"},
                 "timeout": {"type": "number", "description": "超时时间（分钟），默认 15", "default": 15},
+                "model": {"type": "string", "description": "可选：指定 Gemini.app 使用的模型名称（如 Neon / Hydrogen）；不传则沿用 GEMINI_APP_DEFAULT_MODEL 或当前界面模型"},
             },
             "required": ["dir", "brief_text"],
         },
@@ -64,6 +65,7 @@ TOOLS = [
                 "dir": {"type": "string", "description": "目标项目文件夹绝对路径"},
                 "text": {"type": "string", "description": "追问内容"},
                 "timeout": {"type": "number", "description": "超时时间（分钟），默认 15", "default": 15},
+                "model": {"type": "string", "description": "可选：指定 Gemini.app 使用的模型名称（如 Neon / Hydrogen）；不传则沿用 GEMINI_APP_DEFAULT_MODEL 或当前界面模型"},
             },
             "required": ["conv_id", "dir", "text"],
         },
@@ -95,7 +97,7 @@ def _find_conv_id_for_result(result_path: str) -> str:
     return ""
 
 
-def _run_dispatch(project_dir: str, brief_text: str, timeout: float, conv_id: str = "") -> dict:
+def _run_dispatch(project_dir: str, brief_text: str, timeout: float, conv_id: str = "", model: str = "") -> dict:
     with tempfile.NamedTemporaryFile("w", suffix=".md", prefix="mcp-brief-", delete=False, encoding="utf-8") as tf:
         tf.write(brief_text)
         brief_path = tf.name
@@ -103,6 +105,8 @@ def _run_dispatch(project_dir: str, brief_text: str, timeout: float, conv_id: st
         cmd = [str(CLI_BIN), "--dir", project_dir, "--brief", brief_path, "--timeout", str(timeout)]
         if conv_id:
             cmd.extend(["--conv-id", conv_id])
+        if (model or "").strip():
+            cmd.extend(["--model", model.strip()])
         proc = subprocess.run(cmd, capture_output=True, text=True, env=_subprocess_env())
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
@@ -163,9 +167,9 @@ def handle_request(req: dict) -> dict | None:
         name = params.get("name")
         args = params.get("arguments") or {}
         if name == "dispatch":
-            res = _run_dispatch(args["dir"], args["brief_text"], float(args.get("timeout", 15)))
+            res = _run_dispatch(args["dir"], args["brief_text"], float(args.get("timeout", 15)), model=str(args.get("model") or ""))
         elif name == "followup":
-            res = _run_dispatch(args["dir"], args["text"], float(args.get("timeout", 15)), conv_id=args["conv_id"])
+            res = _run_dispatch(args["dir"], args["text"], float(args.get("timeout", 15)), conv_id=args["conv_id"], model=str(args.get("model") or ""))
         elif name == "status":
             res = _run_status(bool(args.get("all", False)))
         else:

@@ -101,6 +101,8 @@ struct JSONResult: Codable {
     var conv_title: String?
     var model_tier: String?
     var model_readable: Bool?
+    var model_changed: Bool?
+    var available_models: [String]?
     var composer_ready: Bool?
     var composer_has_draft: Bool?
     var composer_draft_len: Int?
@@ -1143,6 +1145,127 @@ func startNewTask(_ axApp: AXUIElement, _ mw: AXUIElement) -> Bool {
     }
 
     return true
+}
+
+// MARK: - Model Selector Helpers (Zero-Popup via AXMenuBar Next Model)
+
+func findModelSelectorButton(_ window: AXUIElement) -> AXUIElement? {
+    if let exact = axFind(window, maxDepth: 18, pred: { el in
+        axString(el, "AXIdentifier") == "tab_stop_model_selector"
+    }) {
+        return exact
+    }
+    return axFind(window, maxDepth: 18, pred: { el in
+        let role = axString(el, kAXRoleAttribute)
+        guard role == "AXButton" || role == "AXPopUpButton" || role == "AXMenuButton" else { return false }
+        let desc = axString(el, kAXDescriptionAttribute).lowercased()
+        let help = axString(el, kAXHelpAttribute).lowercased()
+        return desc.contains("选择模型") || desc.contains("select model") ||
+            help.contains("下一个模型") || help.contains("next model")
+    })
+}
+
+func parseModelNameFromSelector(_ btn: AXUIElement) -> String {
+    let raw = [
+        axString(btn, kAXDescriptionAttribute),
+        axString(btn, kAXTitleAttribute),
+        axString(btn, kAXValueAttribute),
+    ].first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return "" }
+    let suffixes = ["，选择模型", ", 选择模型", "，Select model", ", Select model", "选择模型", "Select model"]
+    for s in suffixes {
+        if let r = trimmed.range(of: s, options: [.caseInsensitive]) {
+            let head = String(trimmed[..<r.lowerBound]).trimmingCharacters(in: CharacterSet(charactersIn: " ,，\t\n"))
+            if !head.isEmpty { return head }
+        }
+    }
+    return trimmed
+}
+
+func readCurrentModelName(_ axApp: AXUIElement) -> String? {
+    guard let mw = getMainWindow(axApp), let btn = findModelSelectorButton(mw) else { return nil }
+    let name = parseModelNameFromSelector(btn)
+    return name.isEmpty ? nil : name
+}
+
+func modelMatches(_ actual: String, target: String) -> Bool {
+    let a = actual.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let t = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if a.isEmpty || t.isEmpty { return false }
+    return a == t || a.contains(t)
+}
+
+func findNextModelMenuItem(_ axApp: AXUIElement) -> AXUIElement? {
+    guard let mbObj = axAttr(axApp, kAXMenuBarAttribute),
+          CFGetTypeID(mbObj) == AXUIElementGetTypeID() else {
+        return nil
+    }
+    let menuBar = mbObj as! AXUIElement
+    return axFind(menuBar, maxDepth: 6, pred: { el in
+        let t = axString(el, kAXTitleAttribute)
+        return t == "下一个模型" || t == "Next Model"
+    })
+}
+
+func pressNextModelAndWait(_ axApp: AXUIElement, nextItem: AXUIElement, prevModel: String) -> String {
+    _ = axPress(nextItem)
+    let deadline = CFAbsoluteTimeGetCurrent() + 1.5
+    var cur = prevModel
+    while CFAbsoluteTimeGetCurrent() < deadline {
+        usleep(40_000)
+        if let now = readCurrentModelName(axApp), !now.isEmpty {
+            cur = now
+            if now != prevModel {
+                return now
+            }
+        }
+    }
+    return cur
+}
+
+func selectModelIfNeeded(
+    _ axApp: AXUIElement,
+    targetModel: String
+) -> (ok: Bool, currentModel: String, changed: Bool, availableModels: [String], error: String?) {
+    let target = targetModel.trimmingCharacters(in: .whitespacesAndNewlines)
+    let startModel = readCurrentModelName(axApp) ?? ""
+    if target.isEmpty {
+        return (true, startModel, false, [], nil)
+    }
+    if !startModel.isEmpty && modelMatches(startModel, target: target) {
+        return (true, startModel, false, [], nil)
+    }
+    guard let nextItem = findNextModelMenuItem(axApp) else {
+        return (false, startModel, false, [], "未在 Gemini 菜单栏找到「下一个模型 / Next Model」菜单项")
+    }
+    var seen: [String] = []
+    if !startModel.isEmpty { seen.append(startModel) }
+    var cur = startModel
+    var matched = false
+    for _ in 0..<8 {
+        let nxt = pressNextModelAndWait(axApp, nextItem: nextItem, prevModel: cur)
+        cur = nxt
+        if !nxt.isEmpty && !seen.contains(nxt) {
+            seen.append(nxt)
+        }
+        if !nxt.isEmpty && modelMatches(nxt, target: target) {
+            matched = true
+            break
+        }
+        if nxt.isEmpty || nxt == startModel {
+            break
+        }
+    }
+    if !matched {
+        // 恢复原模型，避免残留状态变更
+        for _ in 0..<8 where !startModel.isEmpty && cur != startModel {
+            cur = pressNextModelAndWait(axApp, nextItem: nextItem, prevModel: cur)
+        }
+        let avail = seen.joined(separator: ", ")
+        return (false, cur, false, seen, "当前模式/账号无法切换到模型「\(target)」，当前可切换模型：\(avail)")
+    }
+    return (true, cur, true, seen, nil)
 }
 
 func withBackgroundFolderMenu<T>(
@@ -2246,6 +2369,7 @@ if cmd == "dispatch" {
     var targetDir = ""
     var mountDir: String? = nil
     var prompt = ""
+    var targetModel = ""
     var allowFolderMenu = false
     var skipPostWait = false
     var preferredConvIds: [String] = []
@@ -2260,6 +2384,9 @@ if cmd == "dispatch" {
             i += 2
         } else if args[i] == "--prompt", i + 1 < args.count {
             prompt = args[i + 1]
+            i += 2
+        } else if args[i] == "--model", i + 1 < args.count {
+            targetModel = args[i + 1]
             i += 2
         } else if args[i] == "--preferred-conv", i + 1 < args.count {
             preferredConvIds.append(args[i + 1])
@@ -2439,6 +2566,32 @@ if cmd == "dispatch" {
         ))
     }
 
+    var finalModel = readCurrentModelName(axApp) ?? ""
+    var modelChanged = false
+    if !targetModel.isEmpty {
+        let mRes = selectModelIfNeeded(axApp, targetModel: targetModel)
+        finalModel = mRes.currentModel
+        modelChanged = mRes.changed
+        if !mRes.ok {
+            emitAndExit(JSONResult(
+                ok: false,
+                code: 14,
+                error: mRes.error ?? "切换模型失败",
+                folder_mode: folderMode,
+                mount_dir: resolvedMount,
+                target_dir: absDir,
+                foreground_sec: 0.0,
+                prev_app: prevName,
+                conv_id: selectedConvId,
+                dispatch_mode: dispatchMode,
+                model_tier: finalModel,
+                model_readable: !finalModel.isEmpty,
+                model_changed: false,
+                available_models: mRes.availableModels.isEmpty ? nil : mRes.availableModels
+            ))
+        }
+    }
+
     let sent = inputAndSendPromptBackground(axApp, prompt: prompt)
     if !sent.ok {
         emitAndExit(JSONResult(
@@ -2452,7 +2605,10 @@ if cmd == "dispatch" {
             prev_app: prevName,
             backup_skipped: sent.backupSkipped,
             conv_id: selectedConvId,
-            dispatch_mode: dispatchMode
+            dispatch_mode: dispatchMode,
+            model_tier: finalModel,
+            model_readable: !finalModel.isEmpty,
+            model_changed: modelChanged
         ))
     }
 
@@ -2469,7 +2625,10 @@ if cmd == "dispatch" {
         window_title: title,
         backup_skipped: sent.backupSkipped,
         conv_id: selectedConvId,
-        dispatch_mode: dispatchMode
+        dispatch_mode: dispatchMode,
+        model_tier: finalModel,
+        model_readable: !finalModel.isEmpty,
+        model_changed: modelChanged
     ))
 }
 
@@ -2672,6 +2831,7 @@ if cmd == "continue-conv" {
     var convId = ""
     var mountDir = ""
     var prompt = ""
+    var targetModel = ""
     var i = 1
     while i < args.count {
         if args[i] == "--conv-id", i + 1 < args.count {
@@ -2682,6 +2842,9 @@ if cmd == "continue-conv" {
             i += 2
         } else if args[i] == "--prompt", i + 1 < args.count {
             prompt = args[i + 1]
+            i += 2
+        } else if args[i] == "--model", i + 1 < args.count {
+            targetModel = args[i + 1]
             i += 2
         } else {
             i += 1
@@ -2878,6 +3041,31 @@ if cmd == "continue-conv" {
         ))
     }
 
+    var finalModel = readCurrentModelName(axApp) ?? ""
+    var modelChanged = false
+    if !targetModel.isEmpty {
+        let mRes = selectModelIfNeeded(axApp, targetModel: targetModel)
+        finalModel = mRes.currentModel
+        modelChanged = mRes.changed
+        if !mRes.ok {
+            finishContinue(JSONResult(
+                ok: false,
+                code: 14,
+                error: mRes.error ?? "在原会话切换模型失败",
+                mount_dir: mountCanonical,
+                conv_id: convId,
+                conv_found: true,
+                in_progress: false,
+                continued: false,
+                press_fallback_selected: pressFallbackSelected,
+                model_tier: finalModel,
+                model_readable: !finalModel.isEmpty,
+                model_changed: false,
+                available_models: mRes.availableModels.isEmpty ? nil : mRes.availableModels
+            ))
+        }
+    }
+
     let sent = inputAndSendPromptBackground(axApp, prompt: prompt)
     if !sent.ok {
         finishContinue(JSONResult(
@@ -2890,7 +3078,10 @@ if cmd == "continue-conv" {
             conv_found: true,
             in_progress: false,
             continued: false,
-            press_fallback_selected: pressFallbackSelected
+            press_fallback_selected: pressFallbackSelected,
+            model_tier: finalModel,
+            model_readable: !finalModel.isEmpty,
+            model_changed: modelChanged
         ))
     }
 
@@ -2907,7 +3098,10 @@ if cmd == "continue-conv" {
         has_stop_button: false,
         sidebar_desc: descNow,
         continued: true,
-        press_fallback_selected: pressFallbackSelected
+        press_fallback_selected: pressFallbackSelected,
+        model_tier: finalModel,
+        model_readable: !finalModel.isEmpty,
+        model_changed: modelChanged
     ))
 }
 
@@ -3381,24 +3575,11 @@ if cmd == "read-model" {
         emitAndExit(JSONResult(ok: false, code: 11, error: "Gemini.app 未运行，无法读取模型档位", model_readable: false))
     }
     let axApp = AXUIElementCreateApplication(app.processIdentifier)
-    guard let mw = getMainWindow(axApp) else {
+    guard getMainWindow(axApp) != nil else {
         emitAndExit(JSONResult(ok: false, code: 11, error: "未能读取 Gemini 主窗口，无法读取模型档位", model_readable: false))
     }
-    // 依据: 模型/思考档位按钮若暴露在主窗口控件树中，通常位于深度 18 以内（与 stop_button/send_button 深度一致）。
-    let modelDepth = 18
-    let keywords = ["pro", "flash", "fast", "thinking", "思考", "模型", "深度", "2.5", "3.0"]
-    let found = axFind(mw, maxDepth: modelDepth) { el in
-        let role = axString(el, kAXRoleAttribute)
-        guard role == "AXPopUpButton" || role == "AXMenuButton" || role == "AXButton" else { return false }
-        let text = [axString(el, kAXTitleAttribute), axString(el, kAXDescriptionAttribute), axString(el, "AXIdentifier"), axString(el, kAXValueAttribute)]
-            .joined(separator: " ").lowercased()
-        if text.contains("stop_button") || text.contains("send_button") { return false }
-        return keywords.contains { text.contains($0) }
-    }
-    if let el = found {
-        let label = [axString(el, kAXTitleAttribute), axString(el, kAXDescriptionAttribute), axString(el, kAXValueAttribute)]
-            .first { !$0.isEmpty } ?? axString(el, "AXIdentifier")
-        emitAndExit(JSONResult(ok: true, code: 0, message: "读取到模型档位控件", model_tier: label, model_readable: true))
+    if let name = readCurrentModelName(axApp) {
+        emitAndExit(JSONResult(ok: true, code: 0, message: "读取到模型档位控件", model_tier: name, model_readable: true))
     }
     emitAndExit(JSONResult(ok: true, code: 0, message: "AX 树未暴露模型/思考档位控件，读不到", model_readable: false))
 }

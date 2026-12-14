@@ -2337,7 +2337,8 @@ def cmd_run(args) -> int:
 
     target_conv_id = (getattr(args, "conv_id", None) or "").strip()
     prompt = build_followup_prompt(project_dir, mount_dir, task_id) if target_conv_id else build_prompt(project_dir, mount_dir, task_id)
-    requested_model_tier = detect_brief_model_tier(brief_dst)
+    effective_model = (getattr(args, "model", None) or "").strip() or os.environ.get("GEMINI_APP_DEFAULT_MODEL", "").strip()
+    requested_model_tier = effective_model or detect_brief_model_tier(brief_dst)
     model_probe = probe_model_tier() if (requested_model_tier == "strongest" or os.environ.get("GEMINI_APP_PROBE_MODEL") == "1") else {"model_readable": False, "model_tier": "", "message": "default_tier_no_probe"}
     if requested_model_tier == "strongest" and not model_probe.get("model_readable"):
         eprint(f"[gemini-app-run] 提示：任务书标记 [重]/[方案]（期望最强思考档），但 Gemini.app 模型档位 AX 不可读：{model_probe.get('message')}")
@@ -2477,13 +2478,24 @@ def cmd_run(args) -> int:
                         resp = {"ok": False, "code": 13, "error": f"派发阶段超时（超过 {fmt_duration(dispatch_timeout_sec)} 未拿到会话）"}
                     else:
                         target_mount = mount_dir or str(project_dir)
-                        c_code, c_resp = run_helper_json([
+                        continue_args = [
                             "continue-conv",
                             "--conv-id", target_conv_id,
                             "--mount-dir", target_mount,
                             "--prompt", prompt,
-                        ], timeout_sec=min(get_helper_call_timeout_sec(), rem_dispatch))
+                        ]
+                        if effective_model:
+                            continue_args += ["--model", effective_model]
+                        c_code, c_resp = run_helper_json(
+                            continue_args,
+                            timeout_sec=min(get_helper_call_timeout_sec(), rem_dispatch),
+                        )
                         if c_code == 0 and c_resp.get("ok") and c_resp.get("continued"):
+                            if c_resp.get("model_tier"):
+                                state["model_tier"] = str(c_resp.get("model_tier"))
+                                state["model_readable"] = bool(c_resp.get("model_readable", True))
+                                if c_resp.get("model_changed"):
+                                    eprint(f"[gemini-app-run] 已零弹窗切换模型 -> {state['model_tier']}")
                             code = 0
                             resp = dict(c_resp)
                             resp["dispatch_mode"] = "followup"
@@ -2631,6 +2643,8 @@ def cmd_run(args) -> int:
                     helper_args = ["dispatch", "--dir", str(project_dir), "--prompt", prompt, "--skip-post-wait"]
                     if mount_dir:
                         helper_args += ["--mount-dir", mount_dir]
+                    if effective_model:
+                        helper_args += ["--model", effective_model]
                     for cid in preferred_convs:
                         helper_args += ["--preferred-conv", cid]
                     for cid in excluded_convs:
@@ -2645,6 +2659,11 @@ def cmd_run(args) -> int:
                         timeout_sec=min(get_helper_call_timeout_sec(), rem_dispatch),
                     )
                     if code == 0 and resp.get("ok"):
+                        if resp.get("model_tier"):
+                            state["model_tier"] = str(resp.get("model_tier"))
+                            state["model_readable"] = bool(resp.get("model_readable", True))
+                            if resp.get("model_changed"):
+                                eprint(f"[gemini-app-run] 已零弹窗切换模型 -> {state['model_tier']}")
                         cid = resp.get("conv_id") or ""
                         actual_mount_now = os.path.realpath(resp.get("mount_dir") or mount_dir or str(project_dir))
                         if cid:
@@ -3283,6 +3302,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("roots", nargs="*", help="配合 setup-roots 使用，自定义要预连的父目录列表")
     p.add_argument("--dir", help="项目文件夹路径（或 connect-folder / resolve-mount / prepare-pool / pool-free 的目标目录）")
     p.add_argument("--brief", help="任务书文件路径（将拷贝到 <项目文件夹>/.gemini-task/<时间戳>/brief.md）")
+    p.add_argument("--model", help="指定 Gemini.app 使用的模型名称（如 Neon / Hydrogen），不传则读取 GEMINI_APP_DEFAULT_MODEL 或沿用界面当前模型")
     p.add_argument("--conv-id", help="指定复用或检查的会话 ID（followup 追问或 conv-health / rename-conv 使用）")
     p.add_argument("--conv-title", help="派发后把侧栏会话改成的标题（≤28 字）")
     p.add_argument("--title", help="配合 rename-conv 子命令使用的目标标题")
