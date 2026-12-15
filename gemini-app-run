@@ -92,6 +92,29 @@ MAX_CONTINUE_SEND_FAILS = 3
 MAX_LIVE_CONV_CHECKS = 3  # 依据: 12-11 17:40 实测池里 73 个空闲对话逐个 conv-status(每个 10-35 秒)占着派发锁 30 分钟,堵住 10 件派发;找到 1 个健康的就停,最多查 3 个,都不行改开新对话
 # 依据: 任务书约定续跑或派发连续发送失败后最多改开新对话重派 1 次，避免无限开新对话刷屏
 MAX_REDISPATCH_NEW_CONV = 1
+# 依据: Issue #10 — pool_all_busy 时限制最大重试次数与退避间隔，避免在 480s 内每 2 秒狂点侧边栏
+DEFAULT_MAX_POOL_BUSY_RETRIES = 3
+DEFAULT_POOL_BUSY_RETRY_WAIT_SECS = 10.0
+
+
+def get_max_pool_busy_retries() -> int:
+    raw = os.environ.get("GEMINI_APP_MAX_POOL_BUSY_RETRIES", "").strip()
+    if raw:
+        try:
+            return max(0, int(raw))
+        except ValueError:
+            pass
+    return DEFAULT_MAX_POOL_BUSY_RETRIES
+
+
+def get_pool_busy_retry_wait_sec() -> float:
+    raw = os.environ.get("GEMINI_APP_POOL_BUSY_RETRY_WAIT_SECS", "").strip()
+    if raw:
+        try:
+            return max(0.1, float(raw))
+        except ValueError:
+            pass
+    return DEFAULT_POOL_BUSY_RETRY_WAIT_SECS
 
 
 def is_maybe_sent(resp):
@@ -595,6 +618,21 @@ def parse_ps_etime_sec(etime_str: str) -> float:
 
 def get_gemini_app_pids() -> list[tuple[int, float]]:
     """返回当前运行的 /Applications/Gemini.app/Contents/MacOS/Gemini 主进程列表 [(pid, uptime_sec)]。"""
+    fake_pids_file = os.environ.get("GEMINI_APP_RUN_FAKE_PIDS_FILE", "").strip()
+    if fake_pids_file:
+        p = Path(fake_pids_file)
+        if not p.is_file():
+            return []
+        fake_out: list[tuple[int, float]] = []
+        for ln in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = ln.strip()
+            if not s:
+                continue
+            try:
+                fake_out.append((int(s), 60.0))
+            except ValueError:
+                continue
+        return fake_out
     try:
         res = subprocess.run(
             ["ps", "-eo", "pid=,etime=,comm="],
@@ -2554,10 +2592,25 @@ def cmd_run(args) -> int:
                                 err_f = f"原会话 {target_conv_id} 仍在运行中，无法追问，请改用新派"
                             else:
                                 code = c_code if c_code != 0 else EXIT_CODE_CONV_UNHEALTHY
-                                err_f = f"{c_resp.get('error') or c_resp.get('message') or '同一对话追问失败'}，请改用新派"
+                                raw_err = str(c_resp.get("error") or c_resp.get("message") or "同一对话追问失败")
+                                if "防串话护栏拦截" in raw_err or "目录标签不匹配" in raw_err:
+                                    entry = pool.get("conversations", {}).get(target_conv_id)
+                                    if isinstance(entry, dict):
+                                        entry["last_done"] = False
+                                        entry["last_outcome"] = "mount_mismatch"
+                                        save_pool(pool)
+                                err_f = f"{raw_err}，请改用新派"
                             resp = {"ok": False, "code": code, "error": err_f, "conv_id": target_conv_id}
     else:
+        pool_busy_retries = 0
+        max_pool_busy_retries = get_max_pool_busy_retries()
+        pool_busy_wait_sec = get_pool_busy_retry_wait_sec()
+        gemini_was_running = bool(get_gemini_app_pids())
         while True:
+            if (pool_busy_retries > 0 or redispatch_count > 0) and gemini_was_running and not get_gemini_app_pids():
+                code = 13
+                resp = {"ok": False, "code": 13, "error": "检测到 Gemini.app 已被手动关闭，主动停止派发重试并避免强制拉起。"}
+                break
             if time.time() >= dispatch_deadline_ts:
                 code = 13
                 resp = {"ok": False, "code": 13, "error": f"派发阶段超时（超过 {fmt_duration(dispatch_timeout_sec)} 未拿到会话）"}
@@ -2722,6 +2775,20 @@ def cmd_run(args) -> int:
                                 entry["last_done"] = False
                                 entry["last_outcome"] = "failed"
                                 save_pool(pool)
+                    elif code == 13 and resp.get("invalid_convs"):
+                        invalid_list = [str(c) for c in (resp.get("invalid_convs") or []) if c]
+                        if invalid_list:
+                            dirty_pool = False
+                            for bad_cid in invalid_list:
+                                local_excluded_convs.add(bad_cid)
+                                entry = pool.get("conversations", {}).get(bad_cid)
+                                if isinstance(entry, dict):
+                                    entry["last_done"] = False
+                                    entry["last_outcome"] = "mount_mismatch"
+                                    dirty_pool = True
+                            if dirty_pool:
+                                save_pool(pool)
+                            eprint(f"[gemini-app-run] 已从复用候选剔除目录不匹配槽位：{', '.join(invalid_list)}")
 
             if code == 0 and resp.get("ok"):
                 break
@@ -2739,8 +2806,36 @@ def cmd_run(args) -> int:
                 )
                 continue
             if code == 13 and resp.get("pool_all_busy") and time.time() < dispatch_deadline_ts:
-                # 依据: 启用 steer-file 时轮询间隔上限 2.0s，确保中途插话及时响应且不过度占 CPU。
-                time.sleep(min(poll_sec, 2.0))
+                if get_gemini_app_pids():
+                    gemini_was_running = True
+                pool_busy_retries += 1
+                if pool_busy_retries > max_pool_busy_retries:
+                    resp = {
+                        "ok": False,
+                        "code": 13,
+                        "pool_all_busy": True,
+                        "error": (
+                            f"派发中止：连续 {pool_busy_retries} 次扫描未找到可用空闲复用槽位（pool_all_busy），"
+                            f"已停止重试避免持续切换侧边栏。可等待当前任务完成后重试，或执行 "
+                            f"`gemini-app-run prepare-pool --dir {mount_dir or project_dir}` 补充槽位。"
+                        ),
+                    }
+                    break
+                wait_sec = min(pool_busy_wait_sec, max(0.0, dispatch_deadline_ts - time.time()))
+                eprint(
+                    f"[gemini-app-run] 复用槽位全忙（第 {pool_busy_retries}/{max_pool_busy_retries} 次），"
+                    f"{wait_sec:.1f}s 后重试..."
+                )
+                wait_until = time.monotonic() + wait_sec
+                app_closed_during_wait = False
+                while time.monotonic() < wait_until:
+                    if gemini_was_running and not get_gemini_app_pids():
+                        app_closed_during_wait = True
+                        break
+                    time.sleep(min(0.5, max(0.0, wait_until - time.monotonic())))
+                if app_closed_during_wait or (gemini_was_running and not get_gemini_app_pids()):
+                    resp = {"ok": False, "code": 13, "error": "检测到 Gemini.app 已被手动关闭，主动停止派发重试并避免强制拉起。"}
+                    break
                 continue
             break
 

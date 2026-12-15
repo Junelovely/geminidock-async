@@ -2,6 +2,15 @@
 
 本项目所有重要变更均记录于此。
 
+## [1.3.1] - 2026-12-15
+
+### 修复
+- **防重复发送与重派（#9）**：移除 `inputAndSendPromptBackground` 发送未确认时的二次点击，延长单次确认窗口并在未确认时标记 `MAYBE_SENT`；`gemini-app-run` 遇到 `MAYBE_SENT` 时不再换新对话重派，避免同一任务重复发进两个对话。
+- **修复 `pool_all_busy` 死循环狂点侧边栏与强拉起已关闭客户端（#10）**：
+  - `ax_helper.swift` 精准区分「已登记槽位真实忙碌」与「已排除/目录不匹配的失效槽位」，新增 `invalid_convs` 回传失效槽位，不再把无关会话或坏槽位误判成 `pool_all_busy: true`。
+  - `gemini-app-run` 对 `invalid_convs` 与 `followup` 命中防串话护栏的目录不匹配槽位自动标脏（`mount_mismatch`）踢出复用候选；为 `pool_all_busy` 增加最大重试次数（`GEMINI_APP_MAX_POOL_BUSY_RETRIES`，默认 `3`）与退避间隔（`GEMINI_APP_POOL_BUSY_RETRY_WAIT_SECS`，默认 `10s`）。
+  - 重试循环与退避等待期间持续检查 `Gemini.app` 存活状态，用户手动关闭客户端后立即中止退出，不再强行拉起。
+
 ## [1.3.0] - 2026-12-14
 
 ### 新增与修复

@@ -80,6 +80,7 @@ struct JSONResult: Codable {
     var conv_id: String?
     var dispatch_mode: String?
     var pool_all_busy: Bool?
+    var invalid_convs: [String]?
     var desktop_restored: Bool?
     var gemini_prev_state: String?
     var restore_steps: [String]?
@@ -966,6 +967,8 @@ struct ReuseSelectionOutcome {
     var ok: Bool
     var convId: String?
     var skippedBusyCount: Int
+    var preferredBusyCount: Int
+    var invalidRegisteredConvIds: [String]
     var error: String?
 }
 
@@ -977,7 +980,14 @@ func selectReusableMountedConversation(
     excludedConvIds: Set<String>
 ) -> ReuseSelectionOutcome {
     guard ensureSidebarVisible(axApp), let mw = getMainWindow(axApp) else {
-        return ReuseSelectionOutcome(ok: false, convId: nil, skippedBusyCount: 0, error: "未能展开或读取 Gemini 侧边栏会话列表")
+        return ReuseSelectionOutcome(
+            ok: false,
+            convId: nil,
+            skippedBusyCount: 0,
+            preferredBusyCount: 0,
+            invalidRegisteredConvIds: [],
+            error: "未能展开或读取 Gemini 侧边栏会话列表"
+        )
     }
 
     let mountBase = URL(fileURLWithPath: mountCanonical).lastPathComponent
@@ -987,18 +997,20 @@ func selectReusableMountedConversation(
     for it in allItems { byId[it.id] = it }
 
     var skippedBusy = 0
+    var preferredBusy = 0
+    var invalidRegistered: [String] = []
     var orderedCandidates: [(item: SidebarConvItem, registered: Bool)] = []
     var seen: Set<String> = []
 
     // 1. 优先尝试池中已登记、空闲且轮数最少的会话
     for cid in preferredConvIds {
         if excludedConvIds.contains(cid) {
-            skippedBusy += 1
             continue
         }
         guard let it = byId[cid] else { continue }
         if isSidebarItemBusyOrNeedsAttention(it.desc) {
             skippedBusy += 1
+            preferredBusy += 1
             continue
         }
         orderedCandidates.append((it, true))
@@ -1010,7 +1022,6 @@ func selectReusableMountedConversation(
     for it in allItems {
         if seen.contains(it.id) { continue }
         if excludedConvIds.contains(it.id) {
-            skippedBusy += 1
             continue
         }
         if isSidebarItemBusyOrNeedsAttention(it.desc) {
@@ -1034,6 +1045,7 @@ func selectReusableMountedConversation(
         }
         if isSidebarItemBusyOrNeedsAttention(axString(btnNow, kAXDescriptionAttribute)) {
             skippedBusy += 1
+            if cand.registered { preferredBusy += 1 }
             continue
         }
         let pressErr = axPress(btnNow)
@@ -1063,25 +1075,44 @@ func selectReusableMountedConversation(
         guard let wCheck = getMainWindow(axApp) else { continue }
         if !isConversationIdleAndReady(wCheck) {
             skippedBusy += 1
+            if cand.registered { preferredBusy += 1 }
             continue
         }
         if cand.registered {
             if hasExactFolderChip(wCheck, expectedName: mountBase) {
-                return ReuseSelectionOutcome(ok: true, convId: cand.item.id, skippedBusyCount: skippedBusy, error: nil)
+                return ReuseSelectionOutcome(
+                    ok: true,
+                    convId: cand.item.id,
+                    skippedBusyCount: skippedBusy,
+                    preferredBusyCount: preferredBusy,
+                    invalidRegisteredConvIds: invalidRegistered,
+                    error: nil
+                )
             }
+            invalidRegistered.append(cand.item.id)
         } else {
             if conversationMatchesMountDir(wCheck, mountCanonical: mountCanonical, allConnected: allConnected) &&
                conversationBodyHasMountPath(wCheck, mountCanonical: mountCanonical) {
-                return ReuseSelectionOutcome(ok: true, convId: cand.item.id, skippedBusyCount: skippedBusy, error: nil)
+                return ReuseSelectionOutcome(
+                    ok: true,
+                    convId: cand.item.id,
+                    skippedBusyCount: skippedBusy,
+                    preferredBusyCount: preferredBusy,
+                    invalidRegisteredConvIds: invalidRegistered,
+                    error: nil
+                )
             }
         }
     }
 
+    let invalidHint = invalidRegistered.isEmpty ? "" : "，已登记槽位目录不匹配 \(invalidRegistered.count) 个"
     return ReuseSelectionOutcome(
         ok: false,
         convId: nil,
         skippedBusyCount: skippedBusy,
-        error: "未找到已挂载 \(mountCanonical) 的空闲可复用会话（跳过忙碌/不匹配 \(skippedBusy) 个）。为避免弹出 ConnectedFolderNSMenu 导致浮窗与抢焦点，默认派发禁止弹窗建槽；请先一次性执行 `gemini-app-run prepare-pool --dir \(mountCanonical)` 预建会话槽位，或显式加 `--allow-folder-menu`。"
+        preferredBusyCount: preferredBusy,
+        invalidRegisteredConvIds: invalidRegistered,
+        error: "未找到已挂载 \(mountCanonical) 的空闲可复用会话（忙碌 \(skippedBusy) 个\(invalidHint)）。为避免弹出 ConnectedFolderNSMenu 导致浮窗与抢焦点，默认派发禁止弹窗建槽；请先一次性执行 `gemini-app-run prepare-pool --dir \(mountCanonical)` 预建会话槽位，或显式加 `--allow-folder-menu`。"
     )
 }
 
@@ -2546,7 +2577,8 @@ if cmd == "dispatch" {
             restore_sec: r.elapsedSec
         ))
     } else {
-        let allBusy = !preferredConvIds.isEmpty && reuse.skippedBusyCount > 0
+        // 仅当目标目录的已登记槽位真实忙碌时才标 pool_all_busy=true，避免因无关会话或坏槽位触发上层循环重扫
+        let allBusy = !preferredConvIds.isEmpty && reuse.preferredBusyCount > 0
         emitAndExit(JSONResult(
             ok: false,
             code: 13,
@@ -2557,7 +2589,8 @@ if cmd == "dispatch" {
             foreground_sec: 0.0,
             prev_app: prevName,
             dispatch_mode: "reuse_failed",
-            pool_all_busy: allBusy
+            pool_all_busy: allBusy,
+            invalid_convs: reuse.invalidRegisteredConvIds.isEmpty ? nil : reuse.invalidRegisteredConvIds
         ))
     }
 
