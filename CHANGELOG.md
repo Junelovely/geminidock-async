@@ -2,6 +2,14 @@
 
 本项目所有重要变更均记录于此。
 
+## [1.4.0] - 2026-12-16
+
+### 新增
+- **Google Colab 无头 GPU 运行模式（双模式升级）**：
+  - `setup-colab.sh` 在独立隔离环境（`.cli-venv`）中安装官方 `googlecolab/google-colab-cli` 并创建 `~/.local/bin/colab` 软链（与浏览器版 `.venv` 依赖彻底隔离，新增 `--headless-only` 参数）；一次终端 `colab whoami` 授权存入系统钥匙串后，全程纯后台无头运行、无需打开浏览器标签页。
+  - `colab_mcp_bridge.py` 升级为并发双模式 MCP 服务，保留原有浏览器 Notebook 工具并新增 6 个无头 GPU 工具：`colab_headless_status`、`colab_gpu_run`（`colab run` 一次性执行完自动释放 VM）、`colab_session_new`、`colab_session_exec`、`colab_session_stop` 与 `colab_file_op`（`ls` / `upload` / `download` / `rm` / `install`）；严格校验合法 GPU/TPU 型号防止静默回退 A100，未登录时快速返回清晰授权引导不卡死。
+  - 更新 `skills/colab-gpu/SKILL.md`、`scripts/doctor.sh`（第 8 项同步检查无头 CLI 与登录态）、`uninstall.sh`、`docs/colab-mcp.md`、`README.md` 与 `test_colab_mcp_bridge.py`（扩充至 7 项双模式单测）。
+
 ## [1.3.1] - 2026-12-15
 
 ### 修复

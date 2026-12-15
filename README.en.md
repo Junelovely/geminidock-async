@@ -29,7 +29,7 @@
     <img src="https://github.com/hejingzhouai/geminidock/actions/workflows/ci.yml/badge.svg" alt="macOS CI" />
   </a>
   <a href="./CHANGELOG.md">
-    <img src="https://img.shields.io/badge/Version-v1.3.1-1a1a17?style=flat-square" alt="Version v1.3.1" />
+    <img src="https://img.shields.io/badge/Version-v1.4.0-1a1a17?style=flat-square" alt="Version v1.4.0" />
   </a>
   <a href="./docs/setup.md">
     <img src="https://img.shields.io/badge/macOS-15%2B%20%C2%B7%20Apple%20Silicon-4e4d49?style=flat-square" alt="macOS 15+ Apple Silicon" />
@@ -49,7 +49,7 @@
 
 ---
 
-**GeminiDock (`v1.3.1`)** is an MIT-licensed local subagent bridge for **Antigravity**, **Codex (CLI & ChatGPT Desktop)**, **Claude Code**, **Cursor**, and **OpenClaw**. It never intercepts traffic, extracts cookies/tokens, or proxies third-party APIs — it strictly uses macOS Accessibility APIs (`AXUIElement`) with a pre-warmed **reusable conversation pool** to delegate coding, unit tests, documentation, and repo research to your locally signed-in `/Applications/Gemini.app` and collect `<project>/.gemini-task/<id>/result.md` without stealing focus or touching your clipboard.
+**GeminiDock (`v1.4.0`)** is an MIT-licensed local subagent bridge for **Antigravity**, **Codex (CLI & ChatGPT Desktop)**, **Claude Code**, **Cursor**, and **OpenClaw**. It never intercepts traffic, extracts cookies/tokens, or proxies third-party APIs — it strictly uses macOS Accessibility APIs (`AXUIElement`) with a pre-warmed **reusable conversation pool** to delegate coding, unit tests, documentation, and repo research to your locally signed-in `/Applications/Gemini.app` and collect `<project>/.gemini-task/<id>/result.md` without stealing focus or touching your clipboard.
 
 > [!IMPORTANT]
 > **Platform Requirements**: Because Google's official `/Applications/Gemini.app` is `arm64`-only on macOS 15+, the core bridge **requires Apple Silicon (M1–M4+) and macOS 15 (Sequoia)+**. Intel Macs and Windows are not supported for `Gemini.app` dispatch (Windows users can look at Gemini Web workflows like [GemLatch](https://github.com/DicSeek/gemlatch)). The optional [Colab GPU extension](./docs/colab-mcp.md) does not require `Gemini.app` and works on Intel Macs and Linux as well.
@@ -63,7 +63,7 @@
 - **Anti-Cross-Talk Guardrails & Multi-Account Isolation** — Atomic `dispatch.lock` lease with live PID ownership, real-time busy/`stop_button` checks, canonical mount-path disambiguation with automatic dirty-slot disqualification, and active-account resolution via `account_config` (`user1`/`user2`/`user3`).
 - **Draft Safety, No Duplicate Sends & Graceful Stop** — Skips 20h proactive restarts when an unsent composer draft exists (backs up `0600` before forced slow-app restarts), tags unconfirmed submits with `MAYBE_SENT` to prevent duplicate dispatches, bounds `pool_all_busy` retries with backoff, and stops immediately if you manually quit `Gemini.app`.
 - **Zero-Dependency macOS Compatibility** — Runs on stock `/usr/bin/python3` (3.9+) or Homebrew Python while skipping stale Intel interpreters, compiles `gemini-ax-helper` locally with `swiftc` to avoid Gatekeeper prompts, supports English & Simplified Chinese Gemini UIs, and ships `setup-agent.sh` + `doctor.sh`.
-- **Optional Colab GPU & Local Gateway Extensions** — One-click `setup-colab.sh` wraps official `googlecolab/colab-mcp` with a universal bridge (`colab_mcp_bridge.py`) so even strict MCP hosts can offload GPU/TPU notebook jobs; `setup-mcp.sh` deploys a schema-sanitized 17-tool `desktop-commander` loopback gateway.
+- **Optional Headless Colab GPU & Local Gateway Extensions** — One-click `setup-colab.sh` installs official `google-colab-cli` (headless GPU/TPU mode — zero browser tabs after a one-time Keychain login) alongside `googlecolab/colab-mcp` (browser notebook mode) behind a unified concurrent MCP bridge (`colab_mcp_bridge.py`); `setup-mcp.sh` deploys a schema-sanitized 17-tool `desktop-commander` loopback gateway.
 
 ---
 
@@ -91,13 +91,14 @@ bash scripts/doctor.sh
 
 Restart your host app (`⌘Q` and reopen) to load the `gemini-app` MCP tools (`dispatch`, `followup`, `status`).
 
-### Optional: Google Colab GPU Extension (`colab-mcp`)
+### Optional: Google Colab Headless GPU Extension (`google-colab-cli` + `colab-mcp`)
 
 ```bash
 bash setup-colab.sh
+colab whoami   # One-time OAuth login saved to macOS Keychain; 100% headless thereafter
 ```
 
-Installs an isolated `uv` Python 3.13 runtime for official [googlecolab/colab-mcp](https://github.com/googlecolab/colab-mcp) behind `colab_mcp_bridge.py` (fixing GUI `PATH`/cold-start timeouts and hosts that ignore `notifications/tools/list_changed`). For interactive notebook/GPU compute only — do not use Colab to host public LLM reverse proxies. See [docs/colab-mcp.md](./docs/colab-mcp.md).
+Installs isolated `uv` Python 3.13 runtimes for official [google-colab-cli](https://github.com/googlecolab/google-colab-cli) (headless `colab_gpu_run`, `colab_session_new/exec/stop`, `colab_file_op` for T4/L4/A100/H100/TPU) and [colab-mcp](https://github.com/googlecolab/colab-mcp) (browser `.ipynb` editing) behind `colab_mcp_bridge.py`. For compute/ML jobs only — do not use Colab to host public LLM reverse proxies. See [docs/colab-mcp.md](./docs/colab-mcp.md).
 
 ---
 
@@ -108,7 +109,7 @@ geminidock/
 ├── gemini-app-run          # Main CLI scheduler (fair lock, pool, anti-cross-talk, draft safety)
 ├── ax_helper.swift         # Native Swift AXUIElement helper (zero-popup dispatch & model switch)
 ├── mcp_server.py           # Concurrent non-blocking stdio MCP server (zero dependencies)
-├── colab_mcp_bridge.py     # Universal stdio bridge for official googlecolab/colab-mcp
+├── colab_mcp_bridge.py     # Dual-mode Colab MCP bridge (headless google-colab-cli + browser colab-mcp)
 ├── run_status.py           # Task status aggregation & terminal renderer
 ├── install.sh              # Local build & install script (Apple Silicon / macOS 15+ check)
 ├── setup-colab.sh          # Optional Google Colab GPU extension installer
@@ -118,7 +119,7 @@ geminidock/
 ├── skills/                 # gemini-app & colab-gpu Agent Skills
 ├── docs/                   # Setup, host agents, Colab GPU, network gateway & CLI/MCP reference
 ├── examples/               # Brief template & host MCP config examples
-└── test_*.py               # 101 zero-dependency unit tests (stock Python 3.9+ verified)
+└── test_*.py               # 104 zero-dependency unit tests (stock Python 3.9+ verified)
 ```
 
 ---
