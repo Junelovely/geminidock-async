@@ -92,6 +92,14 @@ MAX_CONTINUE_SEND_FAILS = 3
 MAX_LIVE_CONV_CHECKS = 3  # 依据: 12-11 17:40 实测池里 73 个空闲对话逐个 conv-status(每个 10-35 秒)占着派发锁 30 分钟,堵住 10 件派发;找到 1 个健康的就停,最多查 3 个,都不行改开新对话
 # 依据: 任务书约定续跑或派发连续发送失败后最多改开新对话重派 1 次，避免无限开新对话刷屏
 MAX_REDISPATCH_NEW_CONV = 1
+
+
+def is_maybe_sent(resp):
+    """发送后未能确认、但任务可能已经发出（ax_helper 返回的错误带 MAYBE_SENT 标记）。
+
+    这种情况下换新对话重派或再次续跑，会把同一任务发进多个对话，所以上层不再重发。
+    """
+    return isinstance(resp, dict) and "MAYBE_SENT" in str(resp.get("error") or "")
 # 依据: 续跑达到上限仍未出现 DONE 的独立退出码,与原超时退出码 124 明确区分; 未验证: 上游调用方分流策略
 EXIT_CODE_CONTINUE_EXHAUSTED = 16
 # 依据: 紧接续跑耗尽退出码 16，独立标识对话停在「需要注意」(等人确认)超时的失败退出码
@@ -2705,7 +2713,7 @@ def cmd_run(args) -> int:
                             leased_conv_id = cid
                             if conv_title:
                                 rename_ok, rename_err = rename_conversation_best_effort(cid, conv_title)
-                    elif code == 14 and resp.get("dispatch_mode", "reuse") != "new_menu" and redispatch_count < MAX_REDISPATCH_NEW_CONV:
+                    elif code == 14 and resp.get("dispatch_mode", "reuse") != "new_menu" and not is_maybe_sent(resp) and redispatch_count < MAX_REDISPATCH_NEW_CONV:
                         bad_cid = resp.get("conv_id") or ""
                         if bad_cid:
                             local_excluded_convs.add(bad_cid)
@@ -2722,7 +2730,7 @@ def cmd_run(args) -> int:
                 if not resp.get("error"):
                     resp = {"ok": False, "code": 13, "error": f"派发阶段超时（超过 {fmt_duration(dispatch_timeout_sec)} 未拿到会话）"}
                 break
-            if code == 14 and resp.get("dispatch_mode", "reuse") != "new_menu" and redispatch_count < MAX_REDISPATCH_NEW_CONV:
+            if code == 14 and resp.get("dispatch_mode", "reuse") != "new_menu" and not is_maybe_sent(resp) and redispatch_count < MAX_REDISPATCH_NEW_CONV:
                 redispatch_count += 1
                 force_new_conv = True
                 eprint(
@@ -3164,6 +3172,25 @@ def cmd_run(args) -> int:
                                 eprint(
                                     f"[gemini-app-run] 任务 {task_id} 检测到会话 {active_conv_id} 已停止且 result.md 末行无 DONE，"
                                     f"已在同会话发送第 {continue_count}/{MAX_CONTINUE_COUNT} 次续跑提示。"
+                                )
+                            elif is_maybe_sent(c_data):
+                                # 续跑提示可能已经发出，只是界面没刷新：按已续跑处理，不再重发，避免重复提示。
+                                continue_send_fail_count = 0
+                                continue_count += 1
+                                no_progress_continue_count += 1
+                                last_progress_result_size = last_result_size
+                                last_progress_file_activity = latest_file_activity
+                                touch_alive_file(task_dir, time.time())
+                                state["continue_count"] = continue_count
+                                state["no_progress_continue_count"] = no_progress_continue_count
+                                state["app_state"] = "stopped_retrying"
+                                state["app_checked_at"] = datetime.datetime.now().isoformat(timespec="seconds")
+                                state["last_continue_at"] = state["app_checked_at"]
+                                save_state(state_file, state)
+                                last_continue_check_ts = time.time()
+                                eprint(
+                                    f"[gemini-app-run] 任务 {task_id} 续跑提示可能已在会话 {active_conv_id} 发出（界面未刷新），"
+                                    f"按第 {continue_count}/{MAX_CONTINUE_COUNT} 次续跑处理，不再重发。"
                                 )
                             else:
                                 continue_send_fail_count += 1

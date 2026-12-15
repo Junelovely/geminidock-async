@@ -133,7 +133,7 @@ if cmd == "dispatch":
         print(json.dumps({
             "ok": False,
             "code": fcode,
-            "error": f"模拟派发发送失败(call={dispatch_cnt}, code={fcode})",
+            "error": f"模拟派发发送失败(call={dispatch_cnt}, code={fcode})" + ("（MAYBE_SENT）" if os.environ.get("FAKE_DISPATCH_FAIL_MAYBE_SENT") == "1" else ""),
             "dispatch_mode": "new_menu" if (not preferred_convs and allow_folder_menu) else "reuse",
         }, ensure_ascii=False))
         sys.exit(fcode)
@@ -384,6 +384,17 @@ if cmd == "continue-conv":
             "sidebar_scrolled": scrolled,
             "sidebar_scroll_before": scroll_before,
             "sidebar_scroll_after": scroll_after,
+        }, ensure_ascii=False))
+        sys.exit(14)
+    if os.environ.get("FAKE_CONTINUE_MAYBE_SENT") == "1":
+        print(json.dumps({
+            "ok": False,
+            "code": 14,
+            "error": "后台点击发送按钮后输入框未清空，任务可能已发出（MAYBE_SENT），为避免重复发送不再重试",
+            "mount_dir": mount,
+            "conv_id": cid,
+            "conv_found": True,
+            "continued": False,
         }, ensure_ascii=False))
         sys.exit(14)
     done_on = int(os.environ.get("FAKE_CONTINUE_DONE_ON_CALL", "0"))
@@ -1931,6 +1942,72 @@ function run(argv) {
         self.assertEqual(st.get("status"), "failed")
         self.assertEqual(st.get("exit_code"), 16)
         self.assertEqual(st.get("redispatch_count"), 1)
+
+    def _seed_pool_with_conv(self, cid):
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        mount = str(self.parent_a.resolve())
+        (self.state_dir / "conv_pool.json").write_text(json.dumps({
+            "conversations": {
+                cid: {
+                    "mount_dir": mount, "status": "idle", "busy_pid": 0, "task_id": "",
+                    "turns": 1, "last_used_ts": 100.0, "last_done": True, "last_outcome": "done",
+                }
+            }
+        }, ensure_ascii=False), encoding="utf-8")
+
+    def test_continue_maybe_sent_never_redispatches_new_conv(self):
+        """续跑提示发送后未确认但可能已发出（MAYBE_SENT）⇒ 按已续跑计数，不累计失败、不改开新对话重派。"""
+        old_cid = "sidebar.conversation.c_maybe001"
+        self._seed_pool_with_conv(old_cid)
+        env = self._base_env(
+            connected=[self.parent_a],
+            extra={
+                "FAKE_CONV_ID": old_cid,
+                "FAKE_INITIAL_PARTIAL_RESULT": "第一段已完成，未写 DONE\n",
+                "FAKE_CONV_STATUS_SEQ": json.dumps(["idle"]),
+                "FAKE_CONTINUE_MAYBE_SENT": "1",
+                "FAKE_SIMULATE_NEW_MENU": "1",
+                "FAKE_REDISPATCH_DONE": "1",
+                "GEMINI_APP_RUN_CONTINUE_CHECK_SEC": "0.2",
+            },
+        )
+        proc = subprocess.run(
+            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "5", "--poll", "0.2"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        logs = self._read_logs()
+        self.assertEqual(len([e for e in logs if e.get("cmd") == "dispatch"]), 1, (proc.stderr, logs))
+        self.assertGreaterEqual(len([e for e in logs if e.get("cmd") == "continue-conv"]), 1, logs)
+        self.assertNotEqual(proc.returncode, 0, (proc.stdout, proc.stderr))
+        st = json.loads(next((self.state_dir / "tasks").glob("*.json")).read_text(encoding="utf-8"))
+        self.assertEqual(st.get("redispatch_count", 0), 0)
+        self.assertIn("可能已在会话", proc.stderr)
+
+    def test_dispatch_maybe_sent_does_not_redispatch_new_conv(self):
+        """首次派发发送后未确认但可能已发出（MAYBE_SENT）⇒ 不改开新对话重派，直接以 14 交回，避免同一任务进两个对话。"""
+        self._seed_pool_with_conv("sidebar.conversation.c_maybe002")
+        env = self._base_env(
+            connected=[self.parent_a],
+            extra={
+                "FAKE_CONV_ID": "sidebar.conversation.c_maybe002",
+                "FAKE_CONV_STATUS_SEQ": json.dumps(["idle"]),
+                "FAKE_DISPATCH_FAIL_ON_CALLS": json.dumps([1]),
+                "FAKE_DISPATCH_FAIL_CODE": "14",
+                "FAKE_DISPATCH_FAIL_MAYBE_SENT": "1",
+                "FAKE_SIMULATE_NEW_MENU": "1",
+            },
+        )
+        proc = subprocess.run(
+            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "0.5", "--poll", "0.2"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 14, (proc.stdout, proc.stderr))
+        logs = self._read_logs()
+        self.assertEqual(len([e for e in logs if e.get("cmd") == "dispatch"]), 1, logs)
 
     def test_followup_same_conv_succeeds(self):
         """追问(--conv-id)校验健康后在同一对话发送追问并产出新 result.md。"""

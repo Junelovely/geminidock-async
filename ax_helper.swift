@@ -1771,18 +1771,13 @@ func inputAndSendPromptBackground(_ axApp: AXUIElement, prompt: String, skipPost
         usleep(450_000)
     }
 
-    var submitted = verifySubmitted(timeout: kSubmitVerifyHalfTimeoutSec)
-    if !submitted {
-        if let wRetry = getMainWindow(axApp),
-           let sbRetry = axFind(wRetry, maxDepth: 18, pred: { axString($0, "AXIdentifier") == "send_button" }),
-           (axBool(sbRetry, kAXEnabledAttribute) ?? false) {
-            axPress(sbRetry)
-        }
-        submitted = verifySubmitted(timeout: kSubmitVerifyHalfTimeoutSec)
-    }
+    // 不再二次点击发送：首次点击可能已经发出、只是输入框还没刷新，
+    // 再点一次会把同一任务发两遍（实测出现过同一任务进两个对话、输入框残留任务文字）。
+    // 这里只把确认等待延长到原来两次的总和；仍未确认时带 MAYBE_SENT 标记报失败，交给上层决定。
+    let submitted = verifySubmitted(timeout: kSubmitVerifyHalfTimeoutSec * 2)
 
     if !submitted {
-        return (false, backupSkipped, "后台点击发送按钮后输入框未清空，任务可能未成功发出")
+        return (false, backupSkipped, "后台点击发送按钮后输入框未清空，任务可能已发出（MAYBE_SENT），为避免重复发送不再重试")
     }
 
     if !backupSkipped && dismissBackupLimitCardIfPresent(axApp, waitTimeoutSec: kBackupPromptPostDispatchWaitSec) {
