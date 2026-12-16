@@ -1,6 +1,6 @@
 # GeminiDock Async
 
-**v0.1.0 · Public Preview**　/　macOS　/　[AutoAllow](https://github.com/Junelovely/autoallow)
+**v0.1.0 · Public Preview**　/　[配套 Skill](#安装配套-skill)　/　macOS　/　[AutoAllow](https://github.com/Junelovely/autoallow)
 
 [English](README.en.md) · [安装指南](docs/setup.md) · [MIT 许可证](LICENSE)
 
@@ -109,6 +109,26 @@ python3 ~/.local/share/geminidock/dock_call.py --task-id TASK_ID
 ```
 
 在 Orca 聊天内省略 `--local` 可启用通知。需要本机 Orca CLI 支持 `agent show` 与 `agent send --now`，并由宿主提供 ORCA_CLI_COMMAND 和 ORCA_AGENT_SESSION_ID。通知只带任务 ID 和状态，会向原聊天发送一条消息，可能触发模型用量。关闭的聊天或上下文缺失时不能保证送达，仍可凭编号回收。
+
+## 安装配套 Skill
+
+| 谁负责主导 | 使用哪个 Skill |
+|---|---|
+| Codex 把任务交给 Gemini | [gemini-app](skills/gemini-app/SKILL.md)，装在 Codex 一侧，按下方命令接入 |
+| Gemini 需要 Codex 独立复核 | [codex-cli](skills/codex-cli/SKILL.md)，可选。若 Gemini 支持导入 Skill，单独导入此目录。宿主机需已有可用的 Codex CLI 和已授权的终端工具 |
+
+先完成上面的 install.sh，再在仓库根目录运行以下命令。脚本把 Skill 安装到 `~/.agents/skills/gemini-app`，为 Codex 创建软链接并更新 `~/.codex/config.toml` 的 Gemini MCP 配置。已有自定义内容请先备份。`--no-agents-md` 保留原有全局规则。
+
+```bash
+bash scripts/setup-agent.sh --agent codex --no-agents-md --dry-run
+bash scripts/setup-agent.sh --agent codex --no-agents-md
+```
+
+重新加载客户端后，在已关联的项目里试用：
+
+> $gemini-app 只读当前项目的 README.md，归纳三条安装要求，不改源码。
+
+也可以直接调用 MCP。旧连接可用[状态查询脚本](skills/gemini-app/scripts/status.py)。不要把正向 gemini-app 装进 Gemini，也不要让两个 Skill 互相递归调用。[其他客户端接入](docs/agents.md)。
 
 ## MCP 接入
 

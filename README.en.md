@@ -1,6 +1,6 @@
 # GeminiDock Async
 
-**v0.1.0 · Public Preview**　/　macOS　/　[AutoAllow](https://github.com/Junelovely/autoallow)
+**v0.1.0 · Public Preview**　/　[Skills](#install-the-companion-skills)　/　macOS　/　[AutoAllow](https://github.com/Junelovely/autoallow)
 
 [简体中文](README.md) · [MIT license](LICENSE)
 
@@ -86,6 +86,24 @@ echo 'Read README.md and summarize installation requirements.' |
   python3 ~/.local/share/geminidock/dock_call.py --dir "$project" --local --read-only
 python3 ~/.local/share/geminidock/dock_call.py --task-id TASK_ID
 ```
+
+## Install the companion skills
+
+| Who leads? | Skill and installation |
+|---|---|
+| Codex delegates to Gemini | [gemini-app](skills/gemini-app/SKILL.md) · Install on the Codex side using the commands below. |
+| Gemini requests a Codex review | [codex-cli](skills/codex-cli/SKILL.md) · Optional. Import this folder separately into Gemini if skill import is available. Requires a working host Codex CLI and authorized terminal integration. |
+
+After running install.sh, run the following from the repository root. The setup script installs the shared skill, links it into Codex and updates the Gemini MCP entry in ~/.codex/config.toml. Back up custom skills and settings first. The flag leaves global AGENTS.md untouched.
+
+```bash
+bash scripts/setup-agent.sh --agent codex --no-agents-md --dry-run
+bash scripts/setup-agent.sh --agent codex --no-agents-md
+```
+
+Reload the client and try: `$gemini-app Read README.md in this connected project and summarize the installation steps. Do not modify source files.`
+
+The MCP server can also be used directly. The [status helper](skills/gemini-app/scripts/status.py) supports older clients. Do not install the forward skill inside Gemini or chain the two skills recursively. [Other clients](docs/agents.md).
 
 ## Integration
 
