@@ -6,6 +6,48 @@
 
 A community fork of [GeminiDock at ec3aa7c](https://github.com/hejingzhouai/geminidock/commit/ec3aa7c02becaa5241f075a9e12d2f41b79720bc). The **async** branch adds detached completion monitoring, optional Orca chat notifications and local file checks for Gemini desktop tasks on macOS.
 
+## Let the local process wait
+
+| Codex tokens | Elapsed time | Model polls while waiting | MCP calls |
+|:---:|:---:|:---:|:---:|
+| **41.5% fewer** | **31.0% shorter** | **0** | **2** |
+| 201,052 → 117,583 | 287 s → 198 s | Local monitoring | Submit and collect |
+
+[Muse Hub benchmark](docs/benchmarks/README.en.md) · [Aggregate CSV](docs/benchmarks/muse-hub.csv) · [Companion setup](https://github.com/Junelovely/autoallow#pairing-with-geminidock-async)
+
+One run per configuration across two batches, comparing our earlier local MCP workflow with Async. We did not benchmark upstream. **Codex alone was faster** in the same batch at 36 seconds and 84,233 total tokens. Async used 9.95% less uncached input plus output. Subscription savings are unknown.
+
+## Who waits for the result?
+
+```mermaid
+sequenceDiagram
+    participant C as Codex thread
+    participant D as GeminiDock
+    participant G as Gemini Desktop
+    rect rgb(225,235,247)
+        Note over C,G: Earlier local MCP
+        C->>D: Submit
+        D->>G: Start task
+        C->>D: Wait or check status
+        Note over C: Also searched source in this run
+        G-->>D: Write result file
+        D-->>C: Return result
+    end
+    rect rgb(214,242,226)
+        Note over C,G: Async
+        C->>D: 1. Submit and get task ID
+        D->>G: Start task
+        Note over C: Turn can end
+        Note over D: Local wait without model polling
+        G-->>D: Write result file
+        D->>D: Check scope, format and completion
+        D-->>C: Receipt ready, optional Orca alert
+        C->>D: 2. Collect and verify
+    end
+```
+
+Both recorded runs made two MCP calls. Async resumed the original thread after a local receipt appeared. Orca delivery was verified separately.
+
 ## Why choose Async?
 
 Both editions already support background dispatch and follow-ups. Compared with the [upstream v1.4.0 MCP server](https://github.com/hejingzhouai/geminidock/blob/81cc6e13d215dcbcd4b0bbf6c276a70d528607bb/mcp_server.py) and [runner](https://github.com/hejingzhouai/geminidock/blob/81cc6e13d215dcbcd4b0bbf6c276a70d528607bb/gemini-app-run), this fork adds:

@@ -6,6 +6,48 @@
 
 把独立任务交给 macOS 上的 Gemini 桌面应用，完成后在发起任务的 Orca 聊天中收到通知。也可以只保存本地回执。适合整理大量文档、独立编写测试或交付指定文件。
 
+## 让本机等结果，把模型留给下一步工作
+
+| Codex 总 Token | 任务耗时 | 等待期间模型轮询 | MCP 调用 |
+|:---:|:---:|:---:|:---:|
+| **减少 41.5%** | **缩短 31.0%** | **0 次** | **2 次** |
+| 201,052 → 117,583 | 287 秒 → 198 秒 | 本地进程检查 | 派发、回收 |
+
+[查看 Muse Hub 实测与计算方法](docs/benchmarks/README.md) · [下载脱敏数据](docs/benchmarks/muse-hub.csv) · [配套审批指南](https://github.com/Junelovely/autoallow/blob/main/README.zh-CN.md#搭配-geminidock-async)
+
+以上是早期本地 MCP 与 Async 的跨批次单次记录，未测试未修改的上游。**同轮纯 Codex 更快**，用时 36 秒、总计 84,233 个 Token。若只看未缓存输入加输出，Async 比同轮纯 Codex 少 9.95%。这些数字不能换算成订阅额度。
+
+## 谁在等待任务完成
+
+```mermaid
+sequenceDiagram
+    participant C as Codex 原线程
+    participant D as GeminiDock
+    participant G as Gemini 桌面版
+    rect rgb(225,235,247)
+        Note over C,G: 早期本地 MCP
+        C->>D: 派发任务
+        D->>G: 提交任务
+        C->>D: 等待或按编号查状态
+        Note over C: 本次同时检索了源码
+        G-->>D: 写入结果文件
+        D-->>C: 返回结果
+    end
+    rect rgb(214,242,226)
+        Note over C,G: Async
+        C->>D: ① 派发，取得任务编号
+        D->>G: 提交任务
+        Note over C: 可结束当前轮次
+        Note over D: 本地等待，模型无需轮询
+        G-->>D: 写入结果文件
+        D->>D: 核对范围、格式与完成标记
+        D-->>C: 本地回执就绪，Orca 可选通知
+        C->>D: ② 取回摘要，按需核验
+    end
+```
+
+两组实测均调用了两次 MCP。区别在于 Async 把等待交给了本地程序，回执就绪后再恢复原线程。Orca 通知单独验证，跑分使用本地回执。
+
 这是 [GeminiDock](https://github.com/hejingzhouai/geminidock) 的社区分支，基于 [ec3aa7c](https://github.com/hejingzhouai/geminidock/commit/ec3aa7c02becaa5241f075a9e12d2f41b79720bc)。修改版位于 **async** 分支。保留上游 MIT 许可证。与 Google、OpenAI 或 Orca 无官方关联。
 
 ## 什么时候选 Async
