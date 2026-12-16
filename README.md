@@ -1,10 +1,43 @@
 # GeminiDock Async
 
+**v0.1.0 · Public Preview**　/　macOS　/　[AutoAllow](https://github.com/Junelovely/autoallow)
+
 [English](README.en.md) · [安装指南](docs/setup.md) · [MIT 许可证](LICENSE)
 
 把独立任务交给 macOS 上的 Gemini 桌面应用，完成后在发起任务的 Orca 聊天中收到通知。也可以只保存本地回执。适合整理大量文档、独立编写测试或交付指定文件。
 
 这是 [GeminiDock](https://github.com/hejingzhouai/geminidock) 的社区分支，基于 [ec3aa7c](https://github.com/hejingzhouai/geminidock/commit/ec3aa7c02becaa5241f075a9e12d2f41b79720bc)。修改版位于 **async** 分支。保留上游 MIT 许可证。与 Google、OpenAI 或 Orca 无官方关联。
+
+## 什么时候选 Async
+
+例如，你让 Codex 改后端，同时把测试文件交给 Gemini。指定 `deliverables=["tests/test_report.py"]` 后，本机程序在任务完成时检查文件是否存在、语法是否正确，以及是否有清单外的文件发生变化。Orca 可以把完成消息送回发起任务的聊天。你仍需运行测试确认业务行为。两个任务请使用独立工作目录，避免把另一方的改动算进本次验收。
+
+### 与上游的区别
+
+对照 [上游 v1.4.0 的 MCP 服务](https://github.com/hejingzhouai/geminidock/blob/81cc6e13d215dcbcd4b0bbf6c276a70d528607bb/mcp_server.py) 和 [任务执行器](https://github.com/hejingzhouai/geminidock/blob/81cc6e13d215dcbcd4b0bbf6c276a70d528607bb/gemini-app-run)。两个版本均支持后台派发、按编号查进度和在同一对话追问。
+
+| 场景 | 上游 GeminiDock | GeminiDock Async |
+| --- | --- | --- |
+| 等长任务 | 客户端按任务 ID 查询 | 本地进程等待，可在完成时通知原 Orca 聊天 |
+| 读长报告 | 按编号查询时带回已有结果正文 | 运行中默认不传正文，支持摘要、截断标记和按需全文 |
+| 核对文件 | 根据任务结果和质量检查规则验收 | 可核对前后哈希、交付清单、清单外改动、Python 和 JSON 语法 |
+| 遇到审批 | 运行中可处理部分标准工具确认 | 常规轮询只查状态，人工或独立 AutoAllow 负责审批 |
+| 桌面操作 | 内置慢响应自动重启机制 | 默认不自动重启，发送前复查目标和草稿，回执不明时避免再次点击发送 |
+
+**取舍**　Async 从较早的上游提交分支开发，没有同步上游 v1.4.0 的所有更新。需要上游最新特性时优先选择原版。哈希核验会增加磁盘读取，通知也可能触发模型推理。这里不承诺固定的 Token 节省比例。
+
+## 配套使用 AutoAllow
+
+**[AutoAllow 中文说明](https://github.com/Junelovely/autoallow/blob/main/README.zh-CN.md) · [下载 v0.1.0 预览版](https://github.com/Junelovely/autoallow/releases/tag/v0.1.0)**
+
+只需要派发任务和接收结果时，可以手动审批。希望切到其他窗口后继续处理常规审批时，需要另装 AutoAllow 或自行处理提示。两个项目独立安装，使用同一个 Gemini 桌面应用，无需配置额外的连接服务。
+
+1. 先单独跑通下方的只读示例。退出旧 GeminiAutoAllow 和其他自动点击工具，避免同时操作一张卡片。
+2. 安装 AutoAllow，单独授予它 macOS 辅助功能权限。首次启动默认为「演练」，只记录判断，不会点击。
+3. 在可信测试目录检查菜单栏盾牌中的「最近审批记录」。需要自动处理时先暂停，再选择「严格」或「标准」并恢复。跨会话切换按需开启。
+4. 公开版 v0.1.0 会保留「始终允许」、文件数量超限的备份「继续」等提示给用户处理。若任务停在 needs_attention，请查看 Gemini 中的原卡片，勿重复派发。
+
+自动模式可能允许命令执行或工具访问。陌生项目建议保持演练，关闭跨会话切换。AutoAllow 不随本仓库打包。
 
 ## 快速开始
 

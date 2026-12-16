@@ -1,8 +1,27 @@
 # GeminiDock Async
 
+**v0.1.0 · Public Preview**　/　macOS　/　[AutoAllow](https://github.com/Junelovely/autoallow)
+
 [简体中文](README.md) · [MIT license](LICENSE)
 
 A community fork of [GeminiDock at ec3aa7c](https://github.com/hejingzhouai/geminidock/commit/ec3aa7c02becaa5241f075a9e12d2f41b79720bc). The **async** branch adds detached completion monitoring, optional Orca chat notifications and local file checks for Gemini desktop tasks on macOS.
+
+## Why choose Async?
+
+Both editions already support background dispatch and follow-ups. Compared with the [upstream v1.4.0 MCP server](https://github.com/hejingzhouai/geminidock/blob/81cc6e13d215dcbcd4b0bbf6c276a70d528607bb/mcp_server.py) and [runner](https://github.com/hejingzhouai/geminidock/blob/81cc6e13d215dcbcd4b0bbf6c276a70d528607bb/gemini-app-run), this fork adds:
+
+- Detached monitoring and an optional completion message to the originating Orca chat.
+- Compact receipts and explicit truncation flags. Full text is available on demand.
+- Before/after hashes, required files, out-of-scope change reporting and Python/JSON syntax checks.
+- External approval handling, an extra conversation and draft check before sending, and opt-in app restarts.
+
+This fork branched earlier and does not include every upstream v1.4.0 change. Hashing can be expensive and notifications may start a model turn. No fixed token savings are promised.
+
+## Optional companion: [AutoAllow](https://github.com/Junelovely/autoallow)
+
+Manual approval works without any helper. For automated handling of routine prompts, install the [AutoAllow v0.1.0 preview](https://github.com/Junelovely/autoallow/releases/tag/v0.1.0) separately, quit older approval helpers and grant Accessibility access. Both tools observe the same Gemini desktop app. No additional bridge is required.
+
+First launch uses Dry Run and leaves prompts untouched. Review the menu bar history on a trusted project before switching modes. Automatic modes may allow commands or tool access. The public preview leaves persistent grants and file-limit backup confirmations to you. Review pending prompts in Gemini before retrying. Keep cross-chat switching off on unfamiliar projects.
 
 ## Getting started
 
