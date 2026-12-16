@@ -22,8 +22,8 @@
 ## 2. 安装核心程序
 
 ```bash
-git clone https://github.com/hejingzhouai/geminidock.git
-cd geminidock
+git clone -b async https://github.com/Junelovely/geminidock-async.git
+cd geminidock-async
 bash install.sh --add-path
 ```
 

@@ -21,3 +21,11 @@ Input/
 gemini-ax-helper
 .gemini-ax-helper.tmp.*
 *.zip
+
+# Local credentials and development environments
+.env
+.env.*
+!.env.example
+.venv/
+*.pem
+*.key

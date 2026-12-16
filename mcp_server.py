@@ -75,7 +75,7 @@ def _subprocess_env() -> dict[str, str]:
     return env
 
 
-SERVER_INFO = {"name": "gemini-app", "version": "1.2.0"}
+SERVER_INFO = {"name": "gemini-app", "version": "1.4.0-local"}
 PROTOCOL_VERSION = "2024-11-05"
 
 TOOLS = [
@@ -151,16 +151,30 @@ TOOLS = [
     },
     {
         "name": "status",
-        "description": "查看 gemini-app-run 任务状态；传入 task_id 时直接返回该任务结构化状态及已生成的 result.md 内容。",
+        "description": "查看 gemini-app-run 任务状态；传入 task_id 时直接返回该任务结构化状态，结束后附 result.md 摘要。",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "wait_seconds": {"type": "number", "minimum": 0, "maximum": 145, "default": 0, "description": "按任务 ID 等待结束或需要审批。超时返回当前状态，不取消任务。"},
+                "compact": {"type": "boolean", "default": False, "description": "精简回执，默认最多 600 字符，保留错误及截断提示。"},
+                "full_result": {"type": "boolean", "description": "按任务 ID 读取完整结果，默认运行中仅状态，结束后最多1600字符。"},
                 "all": {"type": "boolean", "description": "是否包含全部历史任务（未传 task_id 时生效）", "default": False},
                 "task_id": {"type": "string", "description": "可选，指定任务 ID（如 20261214-120416）或 PID 查询单任务详情与 result.md"},
             },
         },
     },
 ]
+
+
+for tool in TOOLS:
+    props = tool["inputSchema"]["properties"]
+    if tool["name"] == "status":
+        props["receipt"] = {"type":"boolean","description":"读取后台验收摘要，未就绪则返回原状态。"}
+    else:
+        props["delivery"] = {"type":"string","enum":["orca","local"],"description":"后台验收并通知当前 Orca 聊天，或仅本地落盘。省略时沿用原模式。"}
+        props["deliverables"] = {"type":"array","items":{"type":"string"},"minItems":1,"maxItems":64,
+                                 "description":"后台开发任务允许改动且须交付的相对文件路径。与只读互斥。"}
+        props["verify_unchanged"] = {"type":"boolean","description":"配合 delivery 核对只读任务的文件哈希，排除 .git 和 .gemini-task。"}
 
 
 def _cleanup_old_files(folder: Path, max_age_sec: float = BRIEF_TTL_SECONDS) -> None:
@@ -214,6 +228,24 @@ def _read_text_safe(path_str: str) -> str:
     return ""
 
 
+def _result_fields(path: str, full: bool = False) -> dict:
+    # The on-disk artifact is authoritative. Keep IPC bounded by default.
+    try:
+        with Path(path).open(encoding="utf-8", errors="replace") as stream:
+            text = stream.read(-1 if full else 1601)
+    except OSError:
+        return {"result": "", "result_truncated": False, "result_available": False}
+    truncated = not full and len(text) > 1600
+    return {"result": text[:1600] if truncated else text, "result_truncated": truncated,
+            "result_available": True}
+
+
+def _attention(meta: dict) -> dict:
+    return {"app_state": meta.get("app_state", ""), "needs_attention_since": meta.get("needs_attention_since"),
+            "needs_attention": meta.get("app_state") == "needs_attention" or meta.get("exit_code") == 17,
+            "approval_owner": "external"}
+
+
 def _resolve_timeout_minutes(args: dict) -> float:
     raw = args.get("timeout_min")
     if raw is None:
@@ -232,6 +264,7 @@ def _build_running_payload(pid: int, task_meta: dict, conv_id: str, log_path: Pa
         "result_path": result_path,
         "log_path": str(log_path),
         "message": reason,
+        **_attention(task_meta),
     }
 
 
@@ -295,7 +328,8 @@ def _run_dispatch(
     if rc is None:
         # 仍在后台运行：短暂探测一次已落盘的 task_id/conv_id，若探测期间已退出则直接转入完成/报错分支
         if not task_meta:
-            probe_end = time.monotonic() + 0.5
+            # Cold interpreter startup may exceed the short background probe.
+            probe_end = time.monotonic() + (3.0 if background else 0.5)
             while time.monotonic() < probe_end:
                 rc = proc.poll()
                 if rc is not None:
@@ -304,8 +338,7 @@ def _run_dispatch(
                 if task_meta:
                     break
                 time.sleep(0.05)
-        else:
-            rc = proc.poll()
+        rc = proc.poll()
 
     if rc is None:
         threading.Thread(target=_reap_detached_proc, args=(proc, out_path), daemon=True).start()
@@ -327,7 +360,7 @@ def _run_dispatch(
         pass
 
     if rc != 0:
-        err = stderr_text or stdout_text or f"exit {rc}"
+        err = (stderr_text or stdout_text or f"exit {rc}")[-1600:] + f"\nlog: {log_path}"
         return {"isError": True, "content": [{"type": "text", "text": f"执行失败 (exit {rc}): {err}"}]}
 
     # stdout 与 stderr 已分离，优先取 stdout 最后一行，再回退 task_meta.result_path，彻底不受 stderr 提示日志干扰
@@ -339,14 +372,14 @@ def _run_dispatch(
     if not result_path:
         result_path = str(task_meta.get("result_path") or "")
 
-    result_text = _read_text_safe(result_path)
     found_cid = conv_id or str(task_meta.get("conv_id") or "") or _find_conv_id_for_result(result_path)
     payload = {
         "status": "done",
         "task_id": str(task_meta.get("task_id") or ""),
         "result_path": result_path,
         "conv_id": found_cid,
-        "result": result_text,
+        **_result_fields(result_path),
+        **_attention(task_meta),
     }
     if task_meta.get("model_tier"):
         payload["model_tier"] = str(task_meta["model_tier"])
@@ -371,14 +404,33 @@ def _find_task_by_id(tid: str) -> dict:
     return {}
 
 
-def _run_status(show_all: bool = False, task_id: str = "") -> dict:
+ACTIVE = {"running", "queued", "dispatching", "starting", "working", "needs_attention"}
+
+
+def _wait_task(tid: str, seconds: float) -> dict:
+    deadline = time.monotonic() + min(145.0, max(0.0, seconds))
+    meta = _find_task_by_id(tid)
+    # Pin a PID lookup to its task, even if the OS later reuses the PID.
+    key = str(meta.get("task_id") or tid)
+    while (meta.get("status") or meta.get("app_state")) in ACTIVE:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or _attention(meta)["needs_attention"]:
+            break
+        time.sleep(min(1.0, remaining))
+        meta = _find_task_by_id(key) or meta
+    return meta
+
+
+def _run_status(show_all: bool = False, task_id: str = "", full_result: bool = False,
+                wait_seconds: float = 0, compact: bool = False) -> dict:
     tid = (task_id or "").strip()
     if tid:
-        meta = _find_task_by_id(tid)
+        if not all(c.isalnum() or c in "-_" for c in tid):
+            return {"isError": True, "content": [{"type": "text", "text": "无效任务 ID"}]}
+        meta = _wait_task(tid, wait_seconds)
         if not meta:
             return {"isError": True, "content": [{"type": "text", "text": f"未找到任务记录：{tid}"}]}
         result_path = str(meta.get("result_path") or "")
-        result_text = _read_text_safe(result_path)
         payload = {
             "task_id": str(meta.get("task_id") or tid),
             "status": meta.get("status") or meta.get("app_state") or "unknown",
@@ -389,8 +441,20 @@ def _run_status(show_all: bool = False, task_id: str = "") -> dict:
             "error": meta.get("error") or "",
             "exit_code": meta.get("exit_code"),
             "result_path": result_path,
-            "result": result_text,
+            **_attention(meta),
+            **(_result_fields(result_path, full_result) if full_result or (meta.get("status") or meta.get("app_state")) not in ACTIVE else {"result": "", "result_deferred": True}),
         }
+        if compact:
+            if not full_result and len(payload["result"]) > 600:
+                payload["result"] = payload["result"][:600]
+                payload["result_truncated"] = True
+            for key in ("dir", "pid", "approval_owner", "needs_attention_since", "exit_code",
+                        "error", "result_path", "conv_id", "result", "app_state"):
+                if key in ("dir", "pid") or not payload.get(key) or (
+                    key in ("approval_owner", "needs_attention_since") and not payload["needs_attention"]
+                ) or (key == "app_state" and payload[key] == payload["status"]):
+                    payload.pop(key, None)
+            return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}]}
         if meta.get("model_tier"):
             payload["model_tier"] = str(meta["model_tier"])
         return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}]}
@@ -431,7 +495,15 @@ def handle_request(req: dict) -> dict | None:
     if method == "tools/call":
         name = params.get("name")
         args = params.get("arguments") or {}
-        if name == "dispatch":
+        if name in ("dispatch","followup") and "deliverables" in args and not args.get("delivery"):
+            res = {"isError":True,"content":[{"type":"text","text":"deliverables 需要 delivery=orca 或 local"}]}
+        elif name in ("dispatch","followup") and args.get("delivery"):
+            import dock_async
+            try:
+                res = dock_async.start(sys.modules[__name__], args, args["conv_id"] if name=="followup" else "")
+            except (KeyError, ValueError, OSError, subprocess.SubprocessError) as exc:
+                res = {"isError": True, "content":[{"type":"text","text":"后台任务检查失败，先核对状态再重试 "+str(exc)[:180]}]}
+        elif name == "dispatch":
             res = _run_dispatch(
                 args["dir"],
                 args["brief_text"],
@@ -451,9 +523,18 @@ def handle_request(req: dict) -> dict | None:
                 model=str(args.get("model") or ""),
             )
         elif name == "status":
+            tid = str(args.get("task_id",""))
+            if args.get("receipt") and tid and all(c.isalnum() or c in "-_" for c in tid) and not args.get("full_result"):
+                import dock_async
+                receipt = dock_async.collect(STATE_DIR, tid)
+                if receipt and receipt.get("task_id")==tid:
+                    return {"jsonrpc":"2.0","id":req_id,"result":dock_async.reply(receipt)}
             res = _run_status(
                 bool(args.get("all", False)),
                 task_id=str(args.get("task_id", "")),
+                full_result=args.get("full_result") is True,
+                wait_seconds=float(args.get("wait_seconds", 0)),
+                compact=args.get("compact") is True,
             )
         else:
             return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unknown tool: {name}"}}

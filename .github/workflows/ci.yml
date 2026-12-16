@@ -2,8 +2,11 @@ name: macOS CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [async]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   verify-macos:
@@ -67,4 +70,4 @@ jobs:
       - name: Run unit test suite
         run: |
           /usr/bin/python3 -m unittest test_colab_mcp_bridge.py
-          python3 -m unittest test_gemini_app_run.py test_mcp_server.py
+          python3 -m unittest test_gemini_app_run.py test_mcp_server.py test_dock_async.py test_p1_status.py

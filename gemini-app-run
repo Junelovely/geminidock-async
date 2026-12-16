@@ -421,12 +421,8 @@ def get_app_max_uptime_sec() -> float:
 def is_auto_restart_enabled() -> bool:
     if os.environ.get("GEMINI_APP_RUN_DISABLE_AUTO_RESTART", "").strip() == "1":
         return False
-    if os.environ.get("GEMINI_APP_RUN_ENABLE_AUTO_RESTART", "").strip() == "1":
-        return True
-    # 依据: 若测试替换了 GEMINI_APP_RUN_HELPER_BIN 且未显式开启，默认不触发真实 App 重启，避免误关宿主机 Gemini.app
-    if os.environ.get("GEMINI_APP_RUN_HELPER_BIN", "").strip():
-        return False
-    return True
+    # The pool cannot account for unrelated manual work in the same app.
+    return os.environ.get("GEMINI_APP_RUN_ENABLE_AUTO_RESTART", "").strip() == "1"
 
 
 def record_helper_metric(subcmd: str, duration_sec: float, ok: bool, timeout: bool, code: int) -> None:
@@ -1147,30 +1143,24 @@ def create_task_dir(project_dir: Path) -> tuple[str, Path]:
             idx += 1
 
 
-def build_prompt(project_dir: Path, mount_dir: str, task_id: str) -> str:
-    """根据实际挂载根目录生成给 Gemini 的开场词。
+def _task_prompt(project_dir: Path, mount_dir: str, task_id: str, followup: bool) -> str:
+    project = os.path.realpath(project_dir)
+    root = os.path.realpath(mount_dir) if mount_dir else project
+    relative = os.path.relpath(project, root)
+    folder = f".gemini-task/{task_id}"
+    scope = ""
+    if relative != ".":
+        folder = f"{relative}/{folder}"
+        scope = f"项目工作目录是 {relative}，仅在该目录内读写。"
+    mode = "【追问】沿用本对话上下文。" if followup else ""
+    context = "" if followup else "独立新任务，忽略此前消息。"
+    return (f"{mode}{scope}读 {folder}/brief.md 照做（工作目录 {project}）。{context}"
+            "进度写入 brief.md 同目录的 result.md，完成才在末行写 DONE。"
+            "无指定格式时用300字内说明结论、变更、验证证据和遗留问题。")
 
-    - 若挂载根目录就是 project_dir，保持原有短格式开头，并补充挂载路径与分批落盘指令；
-    - 若挂载的是已预连父目录（如 ~/work 或 ~/Projects），用相对路径精确指向子目录的 .gemini-task，
-      同时明确限定工作目录，避免误改父目录内其他项目。
-    """
-    proj_canon = os.path.realpath(str(project_dir))
-    mount_canon = os.path.realpath(mount_dir) if mount_dir else proj_canon
-    if mount_canon == proj_canon:
-        return (
-            f"读 .gemini-task/{task_id}/brief.md 照做（工作目录 {proj_canon}），"
-            f"分批写同目录 result.md，每做完一项追加，全部做完最后一行写 DONE；"
-            f"回合要结束前先写当前进度（未全部完成不要写 DONE）。"
-            f"（独立新任务：忽略本对话此前所有历史消息，仅按本次 brief.md 执行）"
-        )
-    rel_dir = os.path.relpath(proj_canon, mount_canon)
-    rel_task = f"{rel_dir}/.gemini-task/{task_id}"
-    return (
-        f"项目工作目录是 {rel_dir}（绝对路径 {proj_canon}），仅在该目录内读写。"
-        f"读 {rel_task}/brief.md 照做，分批写同目录 {rel_task}/result.md，"
-        f"每做完一项追加，全部做完最后一行写 DONE；回合要结束前先写当前进度（未全部完成不要写 DONE）。"
-        f"（独立新任务：忽略本对话此前所有历史消息，仅按本次 brief.md 执行）"
-    )
+
+def build_prompt(project_dir: Path, mount_dir: str, task_id: str) -> str:
+    return _task_prompt(project_dir, mount_dir, task_id, False)
 
 
 def build_continue_prompt(project_dir: Path, mount_dir: str, task_id: str) -> str:
@@ -1191,22 +1181,7 @@ def build_continue_prompt(project_dir: Path, mount_dir: str, task_id: str) -> st
 
 
 def build_followup_prompt(project_dir: Path, mount_dir: str, task_id: str) -> str:
-    """生成同一对话追问的提示词（保留本对话上下文，结果写入新任务目录的 result.md）。"""
-    proj_canon = os.path.realpath(str(project_dir))
-    mount_canon = os.path.realpath(mount_dir) if mount_dir else proj_canon
-    if mount_canon == proj_canon:
-        return (
-            f"【追问】沿用本对话上下文，读 .gemini-task/{task_id}/brief.md 照做（工作目录 {proj_canon}），"
-            f"把本次追问的结果分批写进新的 .gemini-task/{task_id}/result.md，"
-            f"全部做完最后一行单独写 DONE；回合要结束前先写当前进度（未全部完成不要写 DONE）。"
-        )
-    rel_dir = os.path.relpath(proj_canon, mount_canon)
-    rel_task = f"{rel_dir}/.gemini-task/{task_id}"
-    return (
-        f"【追问】沿用本对话上下文，项目工作目录是 {rel_dir}（绝对路径 {proj_canon}），仅在该目录内读写。"
-        f"读 {rel_task}/brief.md 照做，把本次追问的结果分批写进新的 {rel_task}/result.md，"
-        f"全部做完最后一行单独写 DONE；回合要结束前先写当前进度（未全部完成不要写 DONE）。"
-    )
+    return _task_prompt(project_dir, mount_dir, task_id, True)
 
 
 def build_steer_prompt(project_dir: Path, mount_dir: str, task_id: str, steer_msg: str) -> str:
@@ -1557,7 +1532,7 @@ def _latest_task_unfinished_conv_ids() -> set[str]:
 
 def pool_candidates_for_mount(pool: dict, mount_dir: str) -> tuple[list[str], list[str]]:
     """返回 (preferred_idle_conv_ids, excluded_conv_ids)。
-    - preferred: 属于 mount_dir、空闲、未在原主人保留期内且上一件已写 DONE 的会话，按历史轮数升序、最近使用时间升序排列。
+    - preferred: 属于 mount_dir、空闲、未在原主人保留期内且上一件已写 DONE 的会话，优先新建或近期验证成功的槽，再按历史轮数和最近使用时间排序。
     - excluded: 正被活跃进程占用、仍在原主人保留期内(reserved_until > now)、上一件未写 DONE/处于 needs_attention、或登记为其他 mount_dir 的会话。
     """
     mount_canon = os.path.realpath(mount_dir) if mount_dir else ""
@@ -1591,7 +1566,9 @@ def pool_candidates_for_mount(pool: dict, mount_dir: str) -> tuple[list[str], li
             preferred.append((int(entry.get("turns") or 0), float(entry.get("last_used_ts") or 0.0), cid))
         elif emount and mount_canon and emount != mount_canon:
             excluded.append(cid)
-    preferred.sort(key=lambda x: (x[0], x[1], x[2]))
+    # Prefer recently verified successful slots over stale IDs left by account changes.
+    preferred.sort(key=lambda x: (not ((x[0] == 0 and 0 <= now - x[1] < 600) or
+                                         (convs[x[2]].get("last_done") is True and 0 <= now - x[1] < 86400)), x[0], -x[1], x[2]))
     return [x[2] for x in preferred], sorted(set(excluded))
 
 
@@ -1888,15 +1865,13 @@ def _flock_with_wait(lf, wait_sec: float) -> bool:
             time.sleep(0.2)  # 依据: 派发一次持锁几十秒,0.2 秒探一次足够抢到释放空档又不占 CPU
 
 
-def try_check_conv_status_nonblocking(conv_id: str, *, allow_tool: bool = False) -> tuple[bool, dict]:
+def try_check_conv_status_nonblocking(conv_id: str) -> tuple[bool, dict]:
     """高优排队获取 dispatch.lock 后轻量查询本件会话是否仍在进行中（仅读侧边栏/正文 stop_button）。"""
     ensure_state_dirs()
     with fair_lock("conv-status", LOCK_PRIORITY_HIGH, wait_sec=get_status_lock_wait_sec()) as locked:
         if not locked:
             return False, {"ok": True, "lock_busy": True}
         argv = ["conv-status", "--conv-id", conv_id]
-        if allow_tool:
-            argv.append("--allow-tool-confirmation")
         code, data = run_helper_json(argv)
     return (code == 0 and bool(data.get("ok"))), data
 
@@ -2004,18 +1979,6 @@ def continue_conv_locked(conv_id: str, mount_dir: str, prompt: str) -> tuple[int
             "--mount-dir", mount_dir,
             "--prompt", prompt,
         ])
-
-
-def try_dismiss_backup_prompt_nonblocking() -> tuple[bool, dict]:
-    """非阻塞获取 dispatch.lock 后后台检查并点击备份上限卡片的「继续」。
-    若其他进程正在派发或排队中，立刻跳过本次检查，避免阻塞并发派发。
-    """
-    ensure_state_dirs()
-    with fair_lock("dismiss-backup", LOCK_PRIORITY_HIGH, wait_sec=0.0) as locked:
-        if not locked:
-            return False, {"ok": True, "backup_skipped": False, "lock_busy": True}
-        code, data = run_helper_json(["dismiss-backup-prompt"])
-    return (code == 0 and bool(data.get("backup_skipped"))), data
 
 
 def cmd_dismiss_backup_prompt(_args) -> int:
@@ -2346,6 +2309,8 @@ def cmd_run(args) -> int:
 
     target_conv_id = (getattr(args, "conv_id", None) or "").strip()
     prompt = build_followup_prompt(project_dir, mount_dir, task_id) if target_conv_id else build_prompt(project_dir, mount_dir, task_id)
+    prompt += (" 禁止递归调用 gemini-app 或 gemini-app-run。只处理本任务，遇到权限或业务决策阻塞时注明原因。"
+               "除任务书明确要求外，result.md 控制在800字内，写结论、改动路径、验证和未解决事项；长日志另存任务目录。")
     effective_model = (getattr(args, "model", None) or "").strip() or os.environ.get("GEMINI_APP_DEFAULT_MODEL", "").strip()
     requested_model_tier = effective_model or detect_brief_model_tier(brief_dst)
     model_probe = probe_model_tier() if (requested_model_tier == "strongest" or os.environ.get("GEMINI_APP_PROBE_MODEL") == "1") else {"model_readable": False, "model_tier": "", "message": "default_tier_no_probe"}
@@ -2812,8 +2777,6 @@ def cmd_run(args) -> int:
         f"{conv_note}，占用前台 {fg_sec:.2f}s{skip_note}{restore_note}），等待 {result_path} 出现末行 DONE（超时 {args.timeout} 分钟）..."
     )
 
-    backup_check_sec = get_backup_check_interval_sec()
-    last_backup_check_ts = time.time()
     continue_check_sec = get_continue_check_interval_sec()
     conv_lost_threshold_sec = get_conv_lost_threshold_sec()
     needs_attention_fail_sec = get_needs_attention_fail_sec()
@@ -2959,7 +2922,7 @@ def cmd_run(args) -> int:
                     continue
                 lease_last_done = False
                 lease_last_outcome = "timeout"
-                state["stop_verified"] = stop_active_conversation(active_conv_id)
+                state["stop_verified"] = False if state.get("app_state") == "needs_attention" else stop_active_conversation(active_conv_id)
                 elapsed = round(now - started_ts, 2)
                 reason = f"等待超时（已等 {args.timeout} 分钟，实际 {fmt_duration(elapsed)}）：{detail}"
                 state["status"] = "timeout"
@@ -2981,18 +2944,9 @@ def cmd_run(args) -> int:
                 eprint(f"  期望结果路径：{result_path}")
                 return 124
 
-            if now - last_backup_check_ts >= backup_check_sec:
-                last_backup_check_ts = now
-                skipped_late, _ = try_dismiss_backup_prompt_nonblocking()
-                if skipped_late:
-                    state["backup_skipped"] = True
-                    state["backup_skipped_count"] = int(state.get("backup_skipped_count", 0)) + 1
-                    save_state(state_file, state)
-                    eprint(f"[gemini-app-run] 任务 {task_id} 等待期间检测到备份上限提示，已后台点击「继续」跳过备份。")
-
             if active_conv_id and now - last_continue_check_ts >= continue_check_sec:
                 last_continue_check_ts = now
-                chk_ok, chk_data = try_check_conv_status_nonblocking(active_conv_id, allow_tool=True)
+                chk_ok, chk_data = try_check_conv_status_nonblocking(active_conv_id)
                 if should_attempt_auto_restart():
                     with fair_lock("app-restart", LOCK_PRIORITY_LOW, wait_sec=get_status_lock_wait_sec()) as r_locked:
                         if r_locked:
@@ -3087,7 +3041,7 @@ def cmd_run(args) -> int:
                         if now - needs_attention_since >= needs_attention_fail_sec:
                             lease_last_done = False
                             lease_last_outcome = "needs_attention"
-                            state["stop_verified"] = stop_active_conversation(active_conv_id)
+                            state["stop_verified"] = False  # Never switch chats to stop a pending approval.
                             elapsed = round(now - started_ts, 2)
                             reason = f"Gemini App 对话在等人确认(需要注意),会话 {active_conv_id}"
                             state["status"] = "failed"
@@ -3256,7 +3210,7 @@ def cmd_run(args) -> int:
                                         eprint(f"错误（退出码 {exit_code}）：{reason}")
                                         return exit_code
                         else:
-                            final_chk_ok, final_chk_data = try_check_conv_status_nonblocking(active_conv_id, allow_tool=True)
+                            final_chk_ok, final_chk_data = try_check_conv_status_nonblocking(active_conv_id)
                             if final_chk_ok and final_chk_data.get("conv_found"):
                                 if final_chk_data.get("tool_allowed") or final_chk_data.get("in_progress"):
                                     no_progress_continue_count = 0

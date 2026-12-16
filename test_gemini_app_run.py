@@ -917,34 +917,24 @@ function run(argv) {
         self.assertTrue(st.get("backup_skipped"))
         self.assertEqual(st.get("backup_skipped_count"), 1)
 
-    def test_polling_loop_dismisses_delayed_backup_prompt(self):
-        """派发后才弹出备份上限卡片时，等待轮询定期调用 dismiss-backup-prompt 后台点「继续」并恢复跑完。"""
-        env = self._base_env(
-            connected=[self.parent_a],
-            extra={
-                "FAKE_WAIT_FOR_BACKUP_DISMISS": "1",
-                "FAKE_DISMISS_HIT_ON_CALL": "2",
-                "FAKE_DISMISS_UNBLOCK_DIR": str(self.child_a),
-                "GEMINI_APP_RUN_BACKUP_CHECK_SEC": "0.3",
-            },
-        )
-        p = subprocess.run(
-            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief), "--timeout", "1", "--poll", "0.5"],
-            env=env, capture_output=True, text=True,
-        )
-        self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
-        self.assertIn("等待期间检测到备份上限提示", p.stderr)
-        logs = self._read_logs()
-        dismiss_calls = [r for r in logs if r["cmd"] == "dismiss-backup-prompt"]
-        self.assertGreaterEqual(len(dismiss_calls), 2, f"应至少巡检 2 次 dismiss-backup-prompt: {logs}")
-        self.assertTrue(any(r["backup_skipped"] for r in dismiss_calls))
-        state_files = list((self.state_dir / "tasks").glob("*.json"))
-        self.assertEqual(len(state_files), 1)
-        st = json.loads(state_files[0].read_text(encoding="utf-8"))
-        self.assertTrue(st.get("backup_skipped"))
-        self.assertEqual(st.get("backup_skipped_count"), 1)
-        result_file = Path(p.stdout.strip())
-        self.assertIn("unblocked_after_backup_skip", result_file.read_text(encoding="utf-8"))
+    def test_pending_approval_stays_external(self):
+        """A pending approval must not trigger automatic backup dismissal or a chat switch to stop."""
+        env = self._base_env(connected=[self.parent_a], extra={
+            "FAKE_WAIT_FOR_BACKUP_DISMISS": "1",
+            "FAKE_CONV_ID": "sidebar.conversation.c_external",
+            "FAKE_CONV_STATUS_SEQ": json.dumps(["needs_attention"]),
+            "GEMINI_APP_RUN_CONTINUE_CHECK_SEC": "0.2",
+            "GEMINI_APP_RUN_NEEDS_ATTENTION_SEC": "0.5",
+        })
+        proc = subprocess.run(
+            [str(CLI_BIN), "--dir", str(self.child_a), "--brief", str(self.brief),
+             "--timeout", "0.5", "--poll", "0.2"],
+            env=env, capture_output=True, text=True, timeout=40)
+        self.assertEqual(proc.returncode, 17, proc.stderr)
+        calls = [entry["cmd"] for entry in self._read_logs()]
+        self.assertIn("conv-status", calls)
+        self.assertNotIn("dismiss-backup-prompt", calls)
+        self.assertNotIn("stop-conv", calls)
 
     def test_dismiss_backup_prompt_subcommand_cli(self):
         """gemini-app-run dismiss-backup-prompt 子命令正确透传 helper 并输出 JSON。"""

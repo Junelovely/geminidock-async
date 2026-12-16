@@ -107,6 +107,8 @@ FILES_TO_COPY=(
   "ax_helper.swift"
   "run_status.py"
   "mcp_server.py"
+  "dock_async.py"
+  "dock_call.py"
   "colab_mcp_bridge.py"
   "setup-mcp.sh"
   "setup-colab.sh"

@@ -505,26 +505,7 @@ func dismissStaleDialogs(_ axApp: AXUIElement) {
             return axFind(w, maxDepth: 15, pred: { axString($0, kAXRoleAttribute) == "AXMenu" }) == nil
         }
     }
-    if let panel = getOpenPanel(axApp) {
-        if let cancelBtn = axFind(panel, maxDepth: 6, pred: { axString($0, "AXIdentifier") == "CancelButton" }) {
-            axPress(cancelBtn)
-            _ = waitUntil(timeoutSec: 2.0) { getOpenPanel(axApp) == nil }
-        }
-    }
-    if let mw = getMainWindow(axApp) {
-        if let sheet = axFind(mw, maxDepth: 4, pred: { axString($0, kAXRoleAttribute) == "AXSheet" }) {
-            if let cancelBtn = axFind(sheet, maxDepth: 6, pred: {
-                axString($0, "AXIdentifier") == "action-button-2" ||
-                axString($0, kAXDescriptionAttribute) == "取消" ||
-                axString($0, kAXDescriptionAttribute) == "Cancel"
-            }) {
-                axPress(cancelBtn)
-                _ = waitUntil(timeoutSec: 2.0) {
-                    axFind(mw, maxDepth: 4, pred: { axString($0, kAXRoleAttribute) == "AXSheet" }) == nil
-                }
-            }
-        }
-    }
+    // A sheet may belong to another task. Never cancel it during setup.
 }
 
 func findComposerTextArea(_ mw: AXUIElement) -> AXUIElement? {
@@ -570,7 +551,7 @@ func hasSelectedFolderChip(_ mw: AXUIElement, expectedName: String) -> Bool {
         guard axString(el, kAXRoleAttribute) == "AXButton" else { return false }
         let d = axString(el, kAXDescriptionAttribute)
         let h = axString(el, kAXHelpAttribute)
-        return (d == expectedName && h == expectedName) || h == "移除此选择" || h == "Remove this selection"
+        return d == expectedName && h == expectedName
     }) != nil
 }
 
@@ -1339,27 +1320,8 @@ func handleAllowSheetIfPresent(_ axApp: AXUIElement, expectedBase: String) -> (o
         return false
     }
 
-    if let sheet = sheetEl {
-        var texts: [AXUIElement] = []
-        axFindAll(sheet, maxDepth: 5, pred: { axString($0, kAXRoleAttribute) == "AXStaticText" }, out: &texts)
-        let msg = texts.map { axString($0, kAXValueAttribute) }.filter { !$0.isEmpty }.joined(separator: " ")
-
-        if let allowBtn = axFind(sheet, maxDepth: 6, pred: { el in
-            let id = axString(el, "AXIdentifier")
-            let d = axString(el, kAXDescriptionAttribute)
-            return (id == "action-button-1" && (d == "允许" || d == "Allow")) || d == "允许" || d == "Allow"
-        }) {
-            axPress(allowBtn)
-            _ = waitUntil(timeoutSec: 3.0, intervalMs: 60) {
-                guard let w = getMainWindow(axApp) else { return false }
-                return hasSelectedFolderChip(w, expectedName: expectedBase)
-            }
-        } else {
-            if let okAlertBtn = axFind(sheet, maxDepth: 6, pred: { axString($0, kAXRoleAttribute) == "AXButton" }) {
-                axPress(okAlertBtn)
-            }
-            return (false, "Gemini 拒绝挂载该文件夹：\(msg.isEmpty ? "未知弹窗提示" : msg)")
-        }
+    if sheetEl != nil {
+        return (false, "文件夹授权需要人工确认，未自动点击。")
     }
 
     guard let finalW = getMainWindow(axApp), hasSelectedFolderChip(finalW, expectedName: expectedBase) else {
@@ -1559,7 +1521,7 @@ func connectFolderViaMenu(_ axApp: AXUIElement, targetDir: String, preferredMoun
             let prefCanon = canonicalPath(pref)
             chosen = pathToItem.first(where: { $0.path == prefCanon })
         }
-        if chosen == nil {
+        if chosen == nil && (preferredMountDir ?? "").isEmpty {
             let candidates: [(path: String, item: AXUIElement)] = pathToItem.filter { pair in
                 guard isPath(targetCanonical, under: pair.path) else { return false }
                 if !authorizedSet.isEmpty {
@@ -1695,13 +1657,27 @@ func dismissBackupLimitCardIfPresent(_ axApp: AXUIElement, waitTimeoutSec: Doubl
 
 // MARK: - Background Prompt Input & Send
 
-func inputAndSendPromptBackground(_ axApp: AXUIElement, prompt: String, skipPostWait: Bool = false) -> (ok: Bool, backupSkipped: Bool, error: String?) {
+func inputAndSendPromptBackground(_ axApp: AXUIElement, prompt: String, skipPostWait: Bool = false, expectedID: String? = nil) -> (ok: Bool, backupSkipped: Bool, error: String?) {
     guard let mw = getMainWindow(axApp), let ta = findComposerTextArea(mw) else {
         return (false, false, "未找到任务输入框(AXTextArea)")
     }
 
+    // AutoAllow may switch conversations independently of the runner lock.
+    func sameTarget() -> Bool {
+        guard let w = getMainWindow(axApp), CFEqual(w,mw),
+              let composer = findComposerTextArea(w), CFEqual(ta,composer) else { return false }
+        if let id = expectedID {
+            guard let row = findSidebarConversationById(w, convId: id) else { return false }
+            let sel = isElementOrRowSelected(row.element)
+            return sel.btnSelected || sel.btnValueSelected || sel.parentRowSelected
+        }
+        return true
+    }
+    let changed = "会话或草稿发生变化，已停止派发，请核对会话后再继续"
+    guard sameTarget(), axString(ta,kAXValueAttribute).isEmpty else { return (false,false,changed) }
     var writeOk = false
     for _ in 0..<2 {
+        guard sameTarget(), axString(ta,kAXValueAttribute).isEmpty else { return (false,false,changed) }
         let err = AXUIElementSetAttributeValue(ta, kAXValueAttribute as CFString, prompt as CFTypeRef)
         usleep(180_000) // 依据: 等待 SwiftUI 绑定同步到输入框; 实测: 150-200ms 同步完成
         let readback = axString(ta, kAXValueAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1745,50 +1721,12 @@ func inputAndSendPromptBackground(_ axApp: AXUIElement, prompt: String, skipPost
         }
     }
 
-    axPress(sendBtn)
-
-    var backupSkipped = false
-    if skipPostWait {
-        usleep(kSkipPostWaitSettleUs)
-        if dismissBackupLimitCardIfPresent(axApp, waitTimeoutSec: 0.0) {
-            backupSkipped = true
-        }
-        _ = verifySubmitted(timeout: kSkipPostWaitQuickVerifySec)
-        return (true, backupSkipped, nil)
-    }
-
-    usleep(400_000) // 依据: 等待可能出现的备份提示卡片或一次性引导页渲染; 实测: 无弹窗时直接跳过
-    if dismissBackupLimitCardIfPresent(axApp, waitTimeoutSec: 0.0) {
-        backupSkipped = true
-    } else if let wOnb = getMainWindow(axApp),
-              let contBtn = axFind(wOnb, maxDepth: 15, pred: { el in
-                  guard axString(el, kAXRoleAttribute) == "AXButton" else { return false }
-                  let id = axString(el, "AXIdentifier")
-                  let d = axString(el, kAXDescriptionAttribute)
-                  return id == "tab_stop_继续" || id == "tab_stop_Continue" || d == "继续" || d == "Continue"
-              }) {
-        axPress(contBtn)
-        usleep(450_000)
-    }
-
-    var submitted = verifySubmitted(timeout: kSubmitVerifyHalfTimeoutSec)
-    if !submitted {
-        if let wRetry = getMainWindow(axApp),
-           let sbRetry = axFind(wRetry, maxDepth: 18, pred: { axString($0, "AXIdentifier") == "send_button" }),
-           (axBool(sbRetry, kAXEnabledAttribute) ?? false) {
-            axPress(sbRetry)
-        }
-        submitted = verifySubmitted(timeout: kSubmitVerifyHalfTimeoutSec)
-    }
-
-    if !submitted {
-        return (false, backupSkipped, "后台点击发送按钮后输入框未清空，任务可能未成功发出")
-    }
-
-    if !backupSkipped && dismissBackupLimitCardIfPresent(axApp, waitTimeoutSec: kBackupPromptPostDispatchWaitSec) {
-        backupSkipped = true
-    }
-    return (true, backupSkipped, nil)
+    guard sameTarget(), axString(ta,kAXValueAttribute) == prompt else { return (false,false,changed) }
+    guard axPress(sendBtn) == .success else { return (false,false,"发送结果未知，请先核对原会话，勿重复派发") }
+    // A missing acknowledgement is not proof of failure. Do not press twice.
+    if skipPostWait { usleep(kSkipPostWaitSettleUs) }
+    let submitted = verifySubmitted(timeout: skipPostWait ? kSkipPostWaitQuickVerifySec : 2 * kSubmitVerifyHalfTimeoutSec)
+    return submitted ? (true,false,nil) : (false,false,"发送结果未知，请先核对原会话，勿重复派发")
 }
 
 // MARK: - Dump AX Tree
@@ -2592,7 +2530,7 @@ if cmd == "dispatch" {
         }
     }
 
-    let sent = inputAndSendPromptBackground(axApp, prompt: prompt)
+    let sent = inputAndSendPromptBackground(axApp, prompt: prompt, expectedID: selectedConvId)
     if !sent.ok {
         emitAndExit(JSONResult(
             ok: false,
@@ -2669,60 +2607,15 @@ func isAllowConfirmationButton(id: String, title: String, desc: String) -> Bool 
     return isAllowConfirmationButtonLabel(title) || isAllowConfirmationButtonLabel(desc)
 }
 
-func allowToolConfirmation(_ window: AXUIElement) -> String? {
-    // 依据: 与 conv-status 的会话正文 AX 扫描同深度。只在含标题和按钮的紧邻容器按。
-    let promptDepth = 18
-    let isPrompt: (AXUIElement) -> Bool = { el in
-        let role = axString(el, kAXRoleAttribute)
-        if role != "AXStaticText" && role != "AXHeading" { return false }
-        return [kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute].contains {
-            toolConfirmationName(axString(el, $0)) != nil
-        }
-    }
-    var titles: [AXUIElement] = []
-    axFindAll(window, maxDepth: promptDepth, pred: isPrompt, out: &titles)
-    guard titles.count == 1, let title = titles.first,
-          let name = [kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute].compactMap({
-              toolConfirmationName(axString(title, $0))
-          }).first else { return nil }
-    var container = axParent(title)
-    // 依据: 标题、内容与操作区通常同卡或隔一层布局组；再向外可能碰到无关确认。
-    let cardParentLimit = 3
-    for _ in 0..<cardParentLimit {
-        guard let card = container, !CFEqual(card, window) else { return nil }
-        let role = axString(card, kAXRoleAttribute)
-        if role != "AXGroup" && role != "AXSheet" { return nil }
-        var buttons: [AXUIElement] = []
-        axFindAll(card, maxDepth: cardParentLimit, pred: { el in
-            guard axString(el, kAXRoleAttribute) == "AXButton",
-                  axBool(el, kAXEnabledAttribute) == true else { return false }
-            return isAllowConfirmationButton(
-                id: axString(el, kAXIdentifierAttribute),
-                title: axString(el, kAXTitleAttribute),
-                desc: axString(el, kAXDescriptionAttribute)
-            )
-        }, out: &buttons)
-        guard buttons.count <= 1 else { return nil }
-        if let button = buttons.first {
-            return axPress(button) == .success ? name : nil
-        }
-        container = axParent(card)
-    }
-    return nil
-}
-
-
-
 if cmd == "conv-status" {
     var convId = ""
-    var allowTool = false
     var i = 1
     while i < args.count {
         if args[i] == "--conv-id", i + 1 < args.count {
             convId = args[i + 1]
             i += 2
         } else if args[i] == "--allow-tool-confirmation" {
-            allowTool = true
+            // Legacy flag accepted but never authorizes UI changes.
             i += 1
         } else {
             i += 1
@@ -2779,19 +2672,6 @@ if cmd == "conv-status" {
     let sidebarBusy = isSidebarItemBusy(item.desc)
     let sel = isElementOrRowSelected(item.element)
     let isSelected = sel.btnSelected || sel.btnValueSelected || sel.parentRowSelected
-    var toolAllowed: String?
-    if needsAttention && allowTool {
-        if !isSelected { axPress(item.element) }
-        let selected = waitUntil(timeoutSec: kConvSwitchTimeoutSec) {
-            guard let window = getMainWindow(axApp),
-                  let current = findSidebarConversationById(window, convId: convId) else { return false }
-            let state = isElementOrRowSelected(current.element)
-            return state.btnSelected || state.btnValueSelected || state.parentRowSelected
-        }
-        if selected, let window = getMainWindow(axApp) {
-            toolAllowed = allowToolConfirmation(window)
-        }
-    }
     let tStop0 = CFAbsoluteTimeGetCurrent()
     let mwNow = getMainWindow(axApp)
     let stopRoot = mwNow.flatMap { findContentContainer($0) } ?? mwNow
@@ -2817,7 +2697,7 @@ if cmd == "conv-status" {
         sidebar_scrolled: search.scrolled,
         sidebar_scroll_before: search.scrollBefore,
         sidebar_scroll_after: scrollAfter,
-        tool_allowed: toolAllowed,
+
         step_timings_ms: [
             "ensure_sidebar_ms": ensureSidebarMs,
             "find_conv_ms": findConvMs,
@@ -2991,24 +2871,8 @@ if cmd == "continue-conv" {
     }
 
     if findBackupLimitContinueButton(wCheck) != nil {
-        let skipped = dismissBackupLimitCardIfPresent(axApp, waitTimeoutSec: 0.0)
-        if skipped {
-            finishContinue(JSONResult(
-                ok: true,
-                code: 0,
-                message: "切入本件会话发现备份上限提示并已后台点击继续，暂不消耗续跑次数",
-                mount_dir: mountCanonical,
-                backup_skipped: true,
-                conv_id: convId,
-                conv_found: true,
-                in_progress: true,
-                sidebar_busy: false,
-                has_stop_button: false,
-                sidebar_desc: descNow,
-                continued: false,
-                press_fallback_selected: pressFallbackSelected
-            ))
-        }
+        finishContinue(JSONResult(ok: true, code: 0, message: "等待 AutoAllow 或人工确认备份提示",
+            conv_id: convId, conv_found: true, in_progress: false, needs_attention: true, continued: false))
     }
 
     // 防串话护栏：核对目录芯片与正文均含本件 mount_dir 完整路径
@@ -3066,7 +2930,7 @@ if cmd == "continue-conv" {
         }
     }
 
-    let sent = inputAndSendPromptBackground(axApp, prompt: prompt)
+    let sent = inputAndSendPromptBackground(axApp, prompt: prompt, expectedID: convId)
     if !sent.ok {
         finishContinue(JSONResult(
             ok: false,
