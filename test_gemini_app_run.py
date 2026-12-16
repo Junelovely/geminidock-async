@@ -1583,8 +1583,8 @@ function run(argv) {
         self.assertEqual(st.get("continue_count"), 0)
         self.assertTrue(bool(st.get("app_checked_at")))
 
-    def test_tool_confirmation_approved_only_in_live_poll(self):
-        """活动任务获准点击工具确认，普通状态检查保持只读。"""
+    def test_tool_confirmation_stays_external_during_live_poll(self):
+        """活动任务和普通状态检查都不得代点工具确认。"""
         cid = "sidebar.conversation.c_tool_confirm"
         env = self._base_env(connected=[self.parent_a], extra={
             "FAKE_SKIP_INITIAL_RESULT": "1",
@@ -1599,10 +1599,10 @@ function run(argv) {
                             "--timeout", "0.1", "--poll", "0.2"], env=env,
                            capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
-        self.assertIn(f"会话 {cid} 已允许工具 Start Process", p.stderr)
+        self.assertNotIn("已允许工具", p.stderr)
         calls = [item for item in self._read_logs() if item["cmd"] == "conv-status"]
-        self.assertTrue(calls[0]["tool_allowed"], calls)
-        self.assertFalse(calls[1]["tool_allowed"], calls)
+        self.assertGreaterEqual(len(calls), 2)
+        self.assertFalse(any(call["tool_allowed"] for call in calls), calls)
         active = subprocess.run([str(CLI_BIN), "conv-activity", "--conv-id", cid], env=dict(
             env, FAKE_CONV_STATUS_SEQ=json.dumps(["tool_confirmation"])), capture_output=True, text=True)
         self.assertIsNone(json.loads(active.stdout)["tool_allowed"])
