@@ -1356,6 +1356,8 @@ function run(argv) {
         self.assertIn("selectReusableMountedConversation", code_only, "ax_helper.swift 需支持零弹窗复用已挂载会话")
         self.assertIn("captureDesktopSnapshot", code_only, "ax_helper.swift 需在文件夹菜单建槽前拍摄桌面快照")
         self.assertIn("restoreDesktopAfterFolderMenu", code_only, "ax_helper.swift 需在文件夹菜单建槽后恢复桌面")
+        self.assertIn("findSplitGroupPanes", code_only, "ax_helper.swift 需过滤 AXSplitter 定位侧栏与内容容器")
+        self.assertIn('"AXSplitter"', code_only, "ax_helper.swift 需显式过滤 AXSplitter")
 
         # 校验顶层常量旁带 依据: / 实测: / 未验证: 标注
         const_lines = [

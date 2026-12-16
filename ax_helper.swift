@@ -648,14 +648,32 @@ func findSplitGroupChildren(_ mw: AXUIElement) -> [AXUIElement] {
     return axChildren(split)
 }
 
+func findSplitGroupPanes(_ mw: AXUIElement) -> [AXUIElement] {
+    // AXSplitGroup 子节点为 [Sidebar AXGroup, AXSplitter, Content AXGroup]；
+    // 过滤掉 AXSplitter，避免把分割线误当成内容区容器（否则 ?? mw 兜底不生效且 stop_button 检测恒为 false）。
+    return findSplitGroupChildren(mw).filter { axString($0, kAXRoleAttribute) != "AXSplitter" }
+}
+
 func findSidebarContainer(_ mw: AXUIElement) -> AXUIElement? {
-    let ch = findSplitGroupChildren(mw)
-    return ch.first
+    let panes = findSplitGroupPanes(mw)
+    if panes.count >= 2 { return panes[0] }
+    if let first = panes.first,
+       axFind(first, maxDepth: 4, pred: {
+           axString($0, kAXRoleAttribute) == "AXOutline" || axString($0, "AXIdentifier") == "sidebar_toggle"
+       }) != nil {
+        return first
+    }
+    return nil
 }
 
 func findContentContainer(_ mw: AXUIElement) -> AXUIElement? {
-    let ch = findSplitGroupChildren(mw)
-    return ch.count >= 2 ? ch[1] : nil
+    let panes = findSplitGroupPanes(mw)
+    if panes.count >= 2 { return panes.last }
+    if let only = panes.first,
+       axFind(only, maxDepth: 4, pred: { axString($0, kAXRoleAttribute) == "AXOutline" }) == nil {
+        return only
+    }
+    return nil
 }
 
 func listSidebarConversations(_ mw: AXUIElement) -> [SidebarConvItem] {
